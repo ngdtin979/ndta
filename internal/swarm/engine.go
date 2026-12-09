@@ -64,7 +64,14 @@ type Engine struct {
 	Locker    *tools.PathLocker
 
 	mu          sync.RWMutex
+	outMu       sync.Mutex
 	activeStore *Store
+}
+
+func (e *Engine) logf(format string, args ...any) {
+	e.outMu.Lock()
+	defer e.outMu.Unlock()
+	_, _ = fmt.Fprintf(e.Out, format, args...)
 }
 
 // NewEngine initializes a workspace Swarm engine.
@@ -107,7 +114,7 @@ func (e *Engine) Run(ctx context.Context, goal string) (RunState, error) {
 
 	tracker := tools.NewChangeTracker()
 	store.Post("coordinator", "status", fmt.Sprintf("Planning swarm mission: %s", goal))
-	fmt.Fprintf(e.Out, "\n[Swarm Coordinator: %s] Planning DAG...\n", config.PlannerModel)
+	e.logf("\n[Swarm Coordinator: %s] Planning DAG...\n", config.PlannerModel)
 
 	spawnGoal, tasks, directReply, err := e.runCoordinator(ctx, store, tracker, goal)
 	if err != nil {
@@ -150,7 +157,7 @@ func (e *Engine) Run(ctx context.Context, goal string) (RunState, error) {
 		}
 	})
 	store.Post("coordinator", "plan", fmt.Sprintf("Spawned %d tasks across parallel workers (%s).", len(tasks), config.ExecutorModel))
-	fmt.Fprintf(e.Out, "  -> Spawned %d tasks for %s workers\n", len(tasks), config.ExecutorModel)
+	e.logf("  -> Spawned %d tasks for %s workers\n", len(tasks), config.ExecutorModel)
 
 	if err := e.runDAG(ctx, store, tracker); err != nil {
 		status := RunFailed
@@ -169,7 +176,7 @@ func (e *Engine) Run(ctx context.Context, goal string) (RunState, error) {
 		st.Status = RunVerifying
 		st.FilesChanged = tracker.List()
 	})
-	fmt.Fprintf(e.Out, "\n[Swarm Verifier: %s] Reviewing deliverables...\n", config.PlannerModel)
+	e.logf("\n[Swarm Verifier: %s] Reviewing deliverables...\n", config.PlannerModel)
 
 	approved, verText, err := e.runVerifier(ctx, store, tracker)
 	if err != nil {
@@ -186,7 +193,7 @@ func (e *Engine) Run(ctx context.Context, goal string) (RunState, error) {
 			st.Status = RunFixing
 		})
 		store.Post("verifier", "reject", verText)
-		fmt.Fprintf(e.Out, "  -> Verifier requested fixes; running targeted fix worker...\n")
+		e.logf("  -> Verifier requested fixes; running targeted fix worker...\n")
 		fixTask := TaskState{
 			ID:           "fix-1",
 			Worker:       "fix-worker",
@@ -496,7 +503,7 @@ func (e *Engine) executeSingleTask(
 			st.Workers[task.Worker] = w
 		}
 	})
-	fmt.Fprintf(e.Out, "  [Worker %s] Started %s: %s\n", task.Worker, task.ID, task.Title)
+	e.logf("  [Worker %s] Started %s: %s\n", task.Worker, task.ID, task.Title)
 
 	for step := 0; step < maxWorkerSteps; step++ {
 		resp, err := e.Client.Chat(ctx, llm.ChatRequest{
@@ -518,7 +525,7 @@ func (e *Engine) executeSingleTask(
 		}
 		if len(calls) == 0 {
 			completeTask(store, tracker, task, content, nil)
-			fmt.Fprintf(e.Out, "  [Worker %s] Done %s\n", task.Worker, task.ID)
+			e.logf("  [Worker %s] Done %s\n", task.Worker, task.ID)
 			return nil
 		}
 
@@ -540,7 +547,7 @@ func (e *Engine) executeSingleTask(
 				}
 				completeTask(store, tracker, task, doneArgs.Summary, doneArgs.FilesChanged)
 				store.Post(task.Worker, "done", fmt.Sprintf("Finished %s: %s", task.ID, doneArgs.Summary))
-				fmt.Fprintf(e.Out, "  [Worker %s] Finished %s\n", task.Worker, task.ID)
+				e.logf("  [Worker %s] Finished %s\n", task.Worker, task.ID)
 				return nil
 			}
 
