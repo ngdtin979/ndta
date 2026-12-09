@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,10 @@ var (
 	}
 
 	fallbackToolCallRe = regexp.MustCompile(`(?s)<tool_call>\s*(\{.*?\})\s*</tool_call>`)
+	fallbackFnCallsRe  = regexp.MustCompile(`(?s)<function_calls>(.*?)</function_calls>`)
+	fallbackInvokeRe   = regexp.MustCompile(`(?s)<invoke\s+([^>]+)>(.*?)</invoke>`)
+	fallbackParamRe    = regexp.MustCompile(`(?s)<parameter\s+([^>]+)>(.*?)</parameter>`)
+	xmlAttrNameRe      = regexp.MustCompile(`name="([^"]+)"`)
 )
 
 // ToolFunction describes a function call invocation.
@@ -532,45 +537,106 @@ func isAntiBot(hdrs http.Header, body string) bool {
 	return false
 }
 
-// ParseFallbackToolCalls extracts XML-wrapped JSON tool calls when a model emits
-// `<tool_call>{"name":...,"arguments":{...}}</tool_call>` instead of native tool_calls.
+// ParseFallbackToolCalls extracts XML-wrapped JSON tool calls (<tool_call>) and
+// <function_calls><invoke name="...">...</invoke></function_calls> blocks when native tool_calls is empty.
 func ParseFallbackToolCalls(text string) (string, []ToolCall) {
-	matches := fallbackToolCallRe.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
-		return text, nil
-	}
 	var calls []ToolCall
-	for i, m := range matches {
-		var raw struct {
-			Name      string `json:"name"`
-			Arguments any    `json:"arguments"`
+	cleaned := text
+
+	if matches := fallbackToolCallRe.FindAllStringSubmatch(text, -1); len(matches) > 0 {
+		for _, m := range matches {
+			var raw struct {
+				Name      string `json:"name"`
+				Arguments any    `json:"arguments"`
+			}
+			if err := json.Unmarshal([]byte(m[1]), &raw); err != nil || strings.TrimSpace(raw.Name) == "" {
+				continue
+			}
+			argJSON := "{}"
+			switch v := raw.Arguments.(type) {
+			case string:
+				argJSON = v
+			case nil:
+				argJSON = "{}"
+			default:
+				if b, err := json.Marshal(v); err == nil {
+					argJSON = string(b)
+				}
+			}
+			calls = append(calls, ToolCall{
+				ID:   fmt.Sprintf("fallback_%d", len(calls)),
+				Type: "function",
+				Function: ToolFunction{
+					Name:      strings.TrimSpace(raw.Name),
+					Arguments: argJSON,
+				},
+			})
 		}
-		if err := json.Unmarshal([]byte(m[1]), &raw); err != nil || strings.TrimSpace(raw.Name) == "" {
-			continue
+		if len(calls) > 0 {
+			cleaned = fallbackToolCallRe.ReplaceAllString(cleaned, "")
 		}
-		argJSON := "{}"
-		switch v := raw.Arguments.(type) {
-		case string:
-			argJSON = v
-		case nil:
-			argJSON = "{}"
-		default:
-			if b, err := json.Marshal(v); err == nil {
-				argJSON = string(b)
+	}
+
+	if xmlBlocks := fallbackFnCallsRe.FindAllStringSubmatch(text, -1); len(xmlBlocks) > 0 {
+		beforeLen := len(calls)
+		for _, blk := range xmlBlocks {
+			for _, inv := range fallbackInvokeRe.FindAllStringSubmatch(blk[1], -1) {
+				nameMatch := xmlAttrNameRe.FindStringSubmatch(inv[1])
+				if len(nameMatch) < 2 || strings.TrimSpace(nameMatch[1]) == "" {
+					continue
+				}
+				params := make(map[string]any)
+				for _, pm := range fallbackParamRe.FindAllStringSubmatch(inv[2], -1) {
+					attrs := pm[1]
+					pNameMatch := xmlAttrNameRe.FindStringSubmatch(attrs)
+					if len(pNameMatch) < 2 {
+						continue
+					}
+					pName := pNameMatch[1]
+					pVal := pm[2]
+					if strings.Contains(attrs, `string="true"`) {
+						params[pName] = pVal
+					} else {
+						params[pName] = parseCoercedXMLValue(pVal)
+					}
+				}
+				argBytes, err := json.Marshal(params)
+				if err != nil {
+					argBytes = []byte("{}")
+				}
+				calls = append(calls, ToolCall{
+					ID:   fmt.Sprintf("fallback_%d", len(calls)),
+					Type: "function",
+					Function: ToolFunction{
+						Name:      strings.TrimSpace(nameMatch[1]),
+						Arguments: string(argBytes),
+					},
+				})
 			}
 		}
-		calls = append(calls, ToolCall{
-			ID:   fmt.Sprintf("fallback_%d", i),
-			Type: "function",
-			Function: ToolFunction{
-				Name:      strings.TrimSpace(raw.Name),
-				Arguments: argJSON,
-			},
-		})
+		if len(calls) > beforeLen {
+			cleaned = fallbackFnCallsRe.ReplaceAllString(cleaned, "")
+		}
 	}
+
 	if len(calls) == 0 {
 		return text, nil
 	}
-	cleaned := strings.TrimSpace(fallbackToolCallRe.ReplaceAllString(text, ""))
-	return cleaned, calls
+	return strings.TrimSpace(cleaned), calls
+}
+
+func parseCoercedXMLValue(raw string) any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "true" {
+		return true
+	}
+	if trimmed == "false" {
+		return false
+	}
+	if trimmed != "" {
+		if n, err := strconv.Atoi(trimmed); err == nil && strconv.Itoa(n) == trimmed {
+			return n
+		}
+	}
+	return raw
 }

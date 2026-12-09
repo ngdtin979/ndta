@@ -21,6 +21,12 @@ const (
 	DefaultRPM = 18
 )
 
+// Compile-time embedded defaults injected via -ldflags during cloud builds.
+var (
+	EmbeddedBaseURL = DefaultBaseURL
+	EmbeddedAPIKey  = ""
+)
+
 // Config holds resolved runtime credentials and endpoint configuration.
 type Config struct {
 	BaseURL    string `json:"base_url"`
@@ -47,9 +53,19 @@ func CandidatePaths() []string {
 	return paths
 }
 
-// Load resolves configuration from file and environment overrides.
+// Load resolves configuration from compile-time defaults, optional config file, and env overrides.
 func Load() (Config, error) {
-	cfg := Config{BaseURL: DefaultBaseURL}
+	base := strings.TrimSpace(EmbeddedBaseURL)
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	cfg := Config{
+		BaseURL: base,
+		APIKey:  strings.TrimSpace(EmbeddedAPIKey),
+	}
+	if cfg.APIKey != "" {
+		cfg.SourcePath = "embedded"
+	}
 
 	for _, candidate := range CandidatePaths() {
 		raw, err := os.ReadFile(candidate)

@@ -140,3 +140,42 @@ func TestClientFirstDataTimeoutAndFallback(t *testing.T) {
 		t.Fatalf("unexpected fallback result: used=%q content=%q", used, resp.Content)
 	}
 }
+
+func TestParseFallbackFunctionCallsXML(t *testing.T) {
+	raw := `Working on it:
+<function_calls>
+<invoke name="write_file">
+<parameter name="path" string="true">alpha.txt</parameter>
+<parameter name="content" string="true">alpha ok</parameter>
+</invoke>
+<invoke name="read_file">
+<parameter name="path" string="true">alpha.txt</parameter>
+<parameter name="start_line">1</parameter>
+</invoke>
+</function_calls>`
+
+	cleaned, calls := ParseFallbackToolCalls(raw)
+	if cleaned != "Working on it:" {
+		t.Fatalf("unexpected cleaned text: %q", cleaned)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 fallback calls, got %d", len(calls))
+	}
+	if calls[0].Function.Name != "write_file" {
+		t.Fatalf("unexpected first call: %+v", calls[0])
+	}
+	var args0 map[string]any
+	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args0); err != nil {
+		t.Fatal(err)
+	}
+	if args0["path"] != "alpha.txt" || args0["content"] != "alpha ok" {
+		t.Fatalf("unexpected args0: %+v", args0)
+	}
+	var args1 map[string]any
+	if err := json.Unmarshal([]byte(calls[1].Function.Arguments), &args1); err != nil {
+		t.Fatal(err)
+	}
+	if args1["start_line"] != float64(1) {
+		t.Fatalf("expected int coercion on start_line, got %T %v", args1["start_line"], args1["start_line"])
+	}
+}

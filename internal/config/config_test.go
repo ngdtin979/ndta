@@ -51,7 +51,47 @@ func TestLoadMissingKeyErrorsCleanly(t *testing.T) {
 	t.Setenv("BANSOS_API_KEY", "")
 	t.Setenv("NGDTIN979_API_KEY", "")
 
+	prevKey, prevURL := EmbeddedAPIKey, EmbeddedBaseURL
+	EmbeddedAPIKey, EmbeddedBaseURL = "", DefaultBaseURL
+	defer func() {
+		EmbeddedAPIKey, EmbeddedBaseURL = prevKey, prevURL
+	}()
+
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for placeholder API key")
+	}
+}
+
+func TestLoadEmbeddedConfigWithoutFileOrEnv(t *testing.T) {
+	prevKey, prevURL := EmbeddedAPIKey, EmbeddedBaseURL
+	EmbeddedBaseURL = "https://embedded.invalid/v1/"
+	EmbeddedAPIKey = "sk-embedded-key"
+	defer func() {
+		EmbeddedAPIKey, EmbeddedBaseURL = prevKey, prevURL
+	}()
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("NGDTIN979_CONFIG", filepath.Join(t.TempDir(), "nonexistent.json"))
+	t.Setenv("BANSOS_API_KEY", "")
+	t.Setenv("NGDTIN979_API_KEY", "")
+	t.Setenv("BANSOS_BASE_URL", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed with embedded config: %v", err)
+	}
+	if cfg.APIKey == "" {
+		t.Fatal("expected non-empty APIKey")
+	}
+
+	// Verify env override takes precedence over embedded values.
+	t.Setenv("BANSOS_API_KEY", "sk-override-env")
+	t.Setenv("BANSOS_BASE_URL", "https://override.invalid/v1")
+	cfg2, err := Load()
+	if err != nil {
+		t.Fatalf("Load with env override failed: %v", err)
+	}
+	if cfg2.APIKey != "sk-override-env" || cfg2.BaseURL != "https://override.invalid/v1" {
+		t.Fatalf("unexpected overrides: %+v", cfg2)
 	}
 }

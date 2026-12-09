@@ -16,18 +16,12 @@ Autonomous dual-model **Orchestrator** & **Swarm** coding CLI harness built in p
 
 ## Quickstart
 
-1. Save your Bansos API key outside the repo at `~/.config/ngdtin979agent/config.json` (`chmod 600`):
-   ```json
-   {
-     "base_url": "https://bansos.gratis/v1",
-     "api_key": "sk-YOUR_BANSOS_API_KEY"
-   }
-   ```
-2. Install from GitHub Release:
+1. Install from GitHub Release (the cloud build embeds the Bansos endpoint & key via the `BANSOS_API_KEY` GitHub Actions secret, so **zero local config files are required**):
    ```bash
    bash install.sh
    ```
-3. Run inside any project directory:
+   *(Optional: override with `BANSOS_API_KEY` / `BANSOS_BASE_URL` env vars or `~/.config/ngdtin979agent/config.json`.)*
+2. Run inside any project directory:
    ```bash
    cd /path/to/your/project
    ngdtin979agent
