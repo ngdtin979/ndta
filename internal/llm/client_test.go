@@ -2,10 +2,12 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,5 +88,55 @@ func TestClientAntiBotStopsImmediately(t *testing.T) {
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("expected no retries on anti-bot, got %d hits", hits.Load())
+	}
+}
+
+func TestClientFirstDataTimeoutAndFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Model == "claude-fable-5.2" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			for i := 0; i < 6; i++ {
+				_, _ = fmt.Fprint(w, ": ping\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(80 * time.Millisecond):
+				}
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"model":"gpt-6.2-astra","choices":[{"message":{"content":"FALLBACK_OK"}}]}`)
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "sk-test", 0)
+	c.SetWallTimeout(5 * time.Second)
+	c.SetFirstDataTimeout(150 * time.Millisecond)
+
+	var fallbackErr error
+	resp, used, err := c.ChatWithFallback(
+		context.Background(),
+		"claude-fable-5.2",
+		"gpt-6.2-astra",
+		ChatRequest{Messages: []Message{{Role: "user", Content: "hi"}}},
+		func(err error) { fallbackErr = err },
+	)
+	if err != nil {
+		t.Fatalf("ChatWithFallback failed: %v", err)
+	}
+	if fallbackErr == nil || !strings.Contains(fallbackErr.Error(), "keepalives") {
+		t.Fatalf("expected keepalive timeout fallback error, got %v", fallbackErr)
+	}
+	if used != "gpt-6.2-astra" || resp.Content != "FALLBACK_OK" {
+		t.Fatalf("unexpected fallback result: used=%q content=%q", used, resp.Content)
 	}
 }

@@ -172,7 +172,7 @@ func (s *Session) runLoop(
 	for step := 0; step < maxSteps; step++ {
 		messages = contextmgr.Compact(messages, contextmgr.DefaultBudgetChars)
 		streamed := false
-		resp, err := s.Client.Chat(ctx, llm.ChatRequest{
+		req := llm.ChatRequest{
 			Model:       model,
 			Messages:    messages,
 			Tools:       defs,
@@ -182,7 +182,16 @@ func (s *Session) runLoop(
 				streamed = true
 				_, _ = fmt.Fprint(s.Out, chunk)
 			},
-		})
+		}
+		var resp llm.Response
+		var err error
+		if role == tools.RolePlanner {
+			resp, _, err = s.Client.ChatWithFallback(ctx, model, config.ExecutorModel, req, func(fErr error) {
+				_, _ = fmt.Fprintf(s.Out, "\n[Fallback: %s unavailable (%v) -> using %s]\n", model, fErr, config.ExecutorModel)
+			})
+		} else {
+			resp, err = s.Client.Chat(ctx, req)
+		}
 		if err != nil {
 			return "", "", messages, err
 		}

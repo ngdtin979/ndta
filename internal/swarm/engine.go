@@ -30,7 +30,8 @@ Workspace: %s
 
 Your job:
 1. Inspect the workspace quickly with read-only tools if needed.
-2. Call spawn_swarm(goal=..., tasks=[...]) to decompose the user's goal into 1 to 6 clear tasks for parallel gpt-6.2-astra workers.
+2. Call spawn_swarm(goal=..., tasks_json=...) where tasks_json is a compact JSON array string of 1 to 6 tasks for parallel gpt-6.2-astra workers:
+   [{"id":"t1","worker":"w1","title":"...","owned_paths":["file.txt"],"depends_on":[],"instructions":"..."}]
 3. Give non-overlapping owned_paths whenever tasks run in parallel, set depends_on only where strict ordering is required, and specify exact verification steps in instructions.`
 
 const workerPrompt = `You are Swarm Worker "%s" (gpt-6.2-astra) in ngdtin979agent.
@@ -46,7 +47,7 @@ Instructions:
 Rules:
 1. Read recent sibling notes with read_board(since_seq=0) if relevant, and post key contracts/milestones with post_board.
 2. Implement and verify your changes thoroughly using workspace tools.
-3. Call finish_task(summary=..., files_changed=[...]) when done.`
+3. Call finish_task(summary=..., files_changed="path1, path2") when done.`
 
 const verifierPrompt = `You are the Swarm Verifier (claude-fable-5.2) in ngdtin979agent.
 Workspace: %s
@@ -262,15 +263,28 @@ func (e *Engine) runCoordinator(
 	}
 
 	for step := 0; step < maxCoordinatorStep; step++ {
-		resp, err := e.Client.Chat(ctx, llm.ChatRequest{
-			Model:       config.PlannerModel,
-			Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
-			Tools:       defs,
-			Temperature: 0.2,
-			MaxTokens:   4096,
-		})
+		resp, usedModel, err := e.Client.ChatWithFallback(
+			ctx,
+			config.PlannerModel,
+			config.ExecutorModel,
+			llm.ChatRequest{
+				Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
+				Tools:       defs,
+				Temperature: 0.2,
+				MaxTokens:   4096,
+			},
+			func(fErr error) {
+				e.logf("  [Fallback: %s unavailable (%v) -> using %s]\n", config.PlannerModel, fErr, config.ExecutorModel)
+				store.Post("coordinator", "fallback", fmt.Sprintf("%s unavailable (%v); continuing with %s", config.PlannerModel, fErr, config.ExecutorModel))
+			},
+		)
 		if err != nil {
 			return "", nil, "", err
+		}
+		if usedModel != config.PlannerModel {
+			store.Update(func(st *RunState) {
+				st.CoordinatorModel = usedModel
+			})
 		}
 		recordUsage(store, "", resp.Usage)
 
@@ -280,6 +294,9 @@ func (e *Engine) runCoordinator(
 			content, calls = llm.ParseFallbackToolCalls(content)
 		}
 		if len(calls) == 0 {
+			if rawGoal, rawTasks, ok := parseRawTasksFallback(content); ok {
+				return rawGoal, rawTasks, "", nil
+			}
 			return "", nil, content, nil
 		}
 
@@ -291,46 +308,13 @@ func (e *Engine) runCoordinator(
 
 		for _, tc := range calls {
 			if tc.Function.Name == "spawn_swarm" {
-				var payload struct {
-					Goal  string `json:"goal"`
-					Tasks []struct {
-						ID           string   `json:"id"`
-						Worker       string   `json:"worker"`
-						Title        string   `json:"title"`
-						OwnedPaths   []string `json:"owned_paths"`
-						DependsOn    []string `json:"depends_on"`
-						Instructions string   `json:"instructions"`
-					} `json:"tasks"`
-				}
-				if err := json.Unmarshal([]byte(tc.Function.Arguments), &payload); err != nil {
-					msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: fmt.Sprintf("Error parsing spawn_swarm: %v", err)})
+				parsedGoal, tasks, parseErr := parseSpawnSwarmArgs(tc.Function.Arguments)
+				if parseErr != nil {
+					msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: fmt.Sprintf("Error parsing spawn_swarm: %v", parseErr)})
 					continue
 				}
-				var tasks []TaskState
-				for i, t := range payload.Tasks {
-					if i >= maxSwarmTasks {
-						break
-					}
-					id := strings.TrimSpace(t.ID)
-					if id == "" {
-						id = fmt.Sprintf("t%d", i+1)
-					}
-					worker := strings.TrimSpace(t.Worker)
-					if worker == "" {
-						worker = fmt.Sprintf("worker-%d", i+1)
-					}
-					tasks = append(tasks, TaskState{
-						ID:           id,
-						Worker:       worker,
-						Title:        t.Title,
-						OwnedPaths:   t.OwnedPaths,
-						DependsOn:    t.DependsOn,
-						Instructions: t.Instructions,
-						Status:       TaskPending,
-					})
-				}
 				msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: "Swarm spawned."})
-				return payload.Goal, tasks, "", nil
+				return parsedGoal, tasks, "", nil
 			}
 			res := tools.Execute(ctx, env, allowed, tc.Function.Name, tc.Function.Arguments)
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: res})
@@ -537,16 +521,9 @@ func (e *Engine) executeSingleTask(
 
 		for _, tc := range calls {
 			if tc.Function.Name == "finish_task" {
-				var doneArgs struct {
-					Summary      string   `json:"summary"`
-					FilesChanged []string `json:"files_changed"`
-				}
-				_ = json.Unmarshal([]byte(tc.Function.Arguments), &doneArgs)
-				if doneArgs.Summary == "" {
-					doneArgs.Summary = "Completed"
-				}
-				completeTask(store, tracker, task, doneArgs.Summary, doneArgs.FilesChanged)
-				store.Post(task.Worker, "done", fmt.Sprintf("Finished %s: %s", task.ID, doneArgs.Summary))
+				summary, filesChanged := parseFinishTaskArgs(tc.Function.Arguments)
+				completeTask(store, tracker, task, summary, filesChanged)
+				store.Post(task.Worker, "done", fmt.Sprintf("Finished %s: %s", task.ID, summary))
 				e.logf("  [Worker %s] Finished %s\n", task.Worker, task.ID)
 				return nil
 			}
@@ -626,15 +603,28 @@ func (e *Engine) runVerifier(
 	}
 
 	for step := 0; step < maxVerifierSteps; step++ {
-		resp, err := e.Client.Chat(ctx, llm.ChatRequest{
-			Model:       config.PlannerModel,
-			Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
-			Tools:       defs,
-			Temperature: 0.1,
-			MaxTokens:   4096,
-		})
+		resp, usedModel, err := e.Client.ChatWithFallback(
+			ctx,
+			config.PlannerModel,
+			config.ExecutorModel,
+			llm.ChatRequest{
+				Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
+				Tools:       defs,
+				Temperature: 0.1,
+				MaxTokens:   4096,
+			},
+			func(fErr error) {
+				e.logf("  [Fallback: %s verifier unavailable (%v) -> using %s]\n", config.PlannerModel, fErr, config.ExecutorModel)
+				store.Post("verifier", "fallback", fmt.Sprintf("%s unavailable (%v); verifying with %s", config.PlannerModel, fErr, config.ExecutorModel))
+			},
+		)
 		if err != nil {
 			return false, "", err
+		}
+		if usedModel != config.PlannerModel {
+			store.Update(func(st *RunState) {
+				st.VerifierModel = usedModel
+			})
 		}
 		recordUsage(store, "", resp.Usage)
 
@@ -740,4 +730,133 @@ func reaches(tasks []TaskState, idx map[string]int, start, target string) bool {
 		stack = append(stack, tasks[pos].DependsOn...)
 	}
 	return false
+}
+
+type rawTaskDef struct {
+	ID           string   `json:"id"`
+	Worker       string   `json:"worker"`
+	Title        string   `json:"title"`
+	OwnedPaths   []string `json:"owned_paths"`
+	DependsOn    []string `json:"depends_on"`
+	Instructions string   `json:"instructions"`
+}
+
+func buildTaskStates(rawTasks []rawTaskDef) []TaskState {
+	var tasks []TaskState
+	for i, t := range rawTasks {
+		if i >= maxSwarmTasks {
+			break
+		}
+		id := strings.TrimSpace(t.ID)
+		if id == "" {
+			id = fmt.Sprintf("t%d", i+1)
+		}
+		worker := strings.TrimSpace(t.Worker)
+		if worker == "" {
+			worker = fmt.Sprintf("worker-%d", i+1)
+		}
+		tasks = append(tasks, TaskState{
+			ID:           id,
+			Worker:       worker,
+			Title:        t.Title,
+			OwnedPaths:   t.OwnedPaths,
+			DependsOn:    t.DependsOn,
+			Instructions: t.Instructions,
+			Status:       TaskPending,
+		})
+	}
+	return tasks
+}
+
+func stripJSONFence(s string) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "```") {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+			s = s[nl+1:]
+		}
+		if end := strings.LastIndex(s, "```"); end >= 0 {
+			s = s[:end]
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func parseSpawnSwarmArgs(rawArgs string) (string, []TaskState, error) {
+	var payload struct {
+		Goal      string          `json:"goal"`
+		TasksJSON string          `json:"tasks_json"`
+		Tasks     json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(rawArgs), &payload); err != nil {
+		return "", nil, err
+	}
+
+	var rawTasks []rawTaskDef
+	if trimmed := stripJSONFence(payload.TasksJSON); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &rawTasks); err != nil {
+			return "", nil, fmt.Errorf("invalid tasks_json: %w", err)
+		}
+	} else if len(payload.Tasks) > 0 && string(payload.Tasks) != "null" {
+		if err := json.Unmarshal(payload.Tasks, &rawTasks); err != nil {
+			return "", nil, fmt.Errorf("invalid tasks array: %w", err)
+		}
+	}
+
+	tasks := buildTaskStates(rawTasks)
+	if len(tasks) == 0 {
+		return "", nil, errors.New("spawn_swarm received zero tasks")
+	}
+	return payload.Goal, tasks, nil
+}
+
+func parseRawTasksFallback(content string) (string, []TaskState, bool) {
+	trimmed := stripJSONFence(content)
+	if trimmed == "" {
+		return "", nil, false
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		if g, tasks, err := parseSpawnSwarmArgs(trimmed); err == nil && len(tasks) > 0 {
+			return g, tasks, true
+		}
+	}
+	start := strings.IndexByte(trimmed, '[')
+	end := strings.LastIndexByte(trimmed, ']')
+	if start >= 0 && end > start {
+		var rawTasks []rawTaskDef
+		if json.Unmarshal([]byte(trimmed[start:end+1]), &rawTasks) == nil {
+			tasks := buildTaskStates(rawTasks)
+			if len(tasks) > 0 {
+				return "", tasks, true
+			}
+		}
+	}
+	return "", nil, false
+}
+
+func parseFinishTaskArgs(rawArgs string) (string, []string) {
+	var doneArgs struct {
+		Summary      string          `json:"summary"`
+		FilesChanged json.RawMessage `json:"files_changed"`
+	}
+	_ = json.Unmarshal([]byte(rawArgs), &doneArgs)
+	summary := strings.TrimSpace(doneArgs.Summary)
+	if summary == "" {
+		summary = "Completed"
+	}
+
+	var files []string
+	fc := strings.TrimSpace(string(doneArgs.FilesChanged))
+	if strings.HasPrefix(fc, "[") {
+		_ = json.Unmarshal(doneArgs.FilesChanged, &files)
+	} else if strings.HasPrefix(fc, `"`) {
+		var single string
+		if json.Unmarshal(doneArgs.FilesChanged, &single) == nil {
+			for _, part := range strings.Split(single, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					files = append(files, p)
+				}
+			}
+		}
+	}
+	return summary, files
 }

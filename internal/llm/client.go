@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -94,27 +96,61 @@ type Response struct {
 
 // Client communicates with an OpenAI-compatible chat completions endpoint.
 type Client struct {
-	baseURL     string
-	apiKey      string
-	httpClient  *http.Client
-	limiter     *RateLimiter
-	wallTimeout time.Duration
+	baseURL          string
+	apiKey           string
+	httpClient       *http.Client
+	limiter          *RateLimiter
+	wallTimeout      time.Duration
+	firstDataTimeout time.Duration
 }
 
 // NewClient builds a streaming Client with the given base URL, key, and RPM limit.
 func NewClient(baseURL, apiKey string, rpm int) *Client {
 	return &Client{
-		baseURL:     strings.TrimRight(baseURL, "/"),
-		apiKey:      apiKey,
-		httpClient:  NewHTTPClient(20 * time.Second),
-		limiter:     NewRateLimiter(rpm),
-		wallTimeout: 150 * time.Second,
+		baseURL:          strings.TrimRight(baseURL, "/"),
+		apiKey:           apiKey,
+		httpClient:       NewHTTPClient(20 * time.Second),
+		limiter:          NewRateLimiter(rpm),
+		wallTimeout:      150 * time.Second,
+		firstDataTimeout: 35 * time.Second,
 	}
 }
 
 // SetWallTimeout overrides the per-request wall-clock deadline (useful in tests).
 func (c *Client) SetWallTimeout(d time.Duration) {
 	c.wallTimeout = d
+}
+
+// SetFirstDataTimeout overrides the maximum wait before the first SSE data chunk arrives.
+func (c *Client) SetFirstDataTimeout(d time.Duration) {
+	c.firstDataTimeout = d
+}
+
+// ChatWithFallback calls primaryModel first and falls back to fallbackModel only on
+// non-canceled, non-antibot upstream failures. Returns the response and model used.
+func (c *Client) ChatWithFallback(
+	ctx context.Context,
+	primaryModel, fallbackModel string,
+	req ChatRequest,
+	onFallback func(err error),
+) (Response, string, error) {
+	req.Model = primaryModel
+	resp, err := c.Chat(ctx, req)
+	if err == nil {
+		return resp, primaryModel, nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrAntiBot) || fallbackModel == "" || fallbackModel == primaryModel {
+		return Response{}, primaryModel, err
+	}
+	if onFallback != nil {
+		onFallback(err)
+	}
+	req.Model = fallbackModel
+	resp2, err2 := c.Chat(ctx, req)
+	if err2 != nil {
+		return Response{}, fallbackModel, err2
+	}
+	return resp2, fallbackModel, nil
 }
 
 // Chat sends a streaming chat completion request with retry on transient errors.
@@ -166,6 +202,27 @@ func (c *Client) sendStreamRequest(
 	reqCtx, cancel := context.WithTimeout(ctx, c.wallTimeout)
 	defer cancel()
 
+	streamCtx, streamCancel := context.WithCancel(reqCtx)
+	defer streamCancel()
+
+	var timedOut atomic.Bool
+	var firstDataTimer *time.Timer
+	if c.firstDataTimeout > 0 {
+		firstDataTimer = time.AfterFunc(c.firstDataTimeout, func() {
+			timedOut.Store(true)
+			streamCancel()
+		})
+		defer firstDataTimer.Stop()
+	}
+	var firstDataOnce sync.Once
+	markFirstData := func() {
+		firstDataOnce.Do(func() {
+			if firstDataTimer != nil {
+				firstDataTimer.Stop()
+			}
+		})
+	}
+
 	maxTok := req.MaxTokens
 	if maxTok <= 0 {
 		maxTok = 4096
@@ -190,7 +247,7 @@ func (c *Client) sendStreamRequest(
 		return Response{}, false, false, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return Response{}, false, false, err
 	}
@@ -204,6 +261,9 @@ func (c *Client) sendStreamRequest(
 	if err != nil {
 		if ctx.Err() != nil {
 			return Response{}, false, false, ctx.Err()
+		}
+		if timedOut.Load() {
+			return Response{}, false, true, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
 		}
 		return Response{}, false, true, fmt.Errorf("request to %s failed: %w", req.Model, err)
 	}
@@ -229,8 +289,9 @@ func (c *Client) sendStreamRequest(
 	ctype := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	var parsed Response
 	if strings.Contains(ctype, "text/event-stream") {
-		parsed, err = parseSSE(reqCtx, httpResp.Body, httpResp.Header, req.OnText, req.OnReasoning)
+		parsed, err = parseSSE(streamCtx, httpResp.Body, httpResp.Header, markFirstData, req.OnText, req.OnReasoning)
 	} else {
+		markFirstData()
 		raw, readErr := io.ReadAll(io.LimitReader(httpResp.Body, 2*1024*1024))
 		if readErr != nil {
 			return Response{}, false, true, readErr
@@ -238,6 +299,9 @@ func (c *Client) sendStreamRequest(
 		parsed, err = parseJSONBody(raw, httpResp.Header, req.OnText, req.OnReasoning)
 	}
 	if err != nil {
+		if timedOut.Load() {
+			return Response{}, false, true, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
+		}
 		return Response{}, false, !errors.Is(err, ErrAntiBot) && ctx.Err() == nil, err
 	}
 
@@ -255,6 +319,7 @@ func parseSSE(
 	ctx context.Context,
 	body io.Reader,
 	hdrs http.Header,
+	onFirstData func(),
 	onText func(string),
 	onReasoning func(string),
 ) (Response, error) {
@@ -276,6 +341,9 @@ func parseSSE(
 					return Response{}, ErrAntiBot
 				}
 				if strings.HasPrefix(trimmed, "data:") {
+					if onFirstData != nil {
+						onFirstData()
+					}
 					dataStr := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 					if dataStr == "[DONE]" {
 						break

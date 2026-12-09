@@ -211,24 +211,9 @@ func DefsForRole(role Role) []llm.ToolDef {
 	case RoleSwarmCoordinator:
 		return append(readOnlyDefs(),
 			fnDef("spawn_swarm", "Decompose the goal into a parallel task DAG (up to 6 tasks) for gpt-6.2-astra workers.", map[string]any{
-				"goal": map[string]any{"type": "string", "description": "High-level swarm mission goal."},
-				"tasks": map[string]any{
-					"type":        "array",
-					"description": "Ordered/DAG task definitions for workers.",
-					"items": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"id":           map[string]any{"type": "string", "description": "Short unique task ID, e.g. 't1'."},
-							"worker":       map[string]any{"type": "string", "description": "Worker roster name, e.g. 'backend', 'tests'."},
-							"title":        map[string]any{"type": "string", "description": "Short task title."},
-							"owned_paths":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Files/folders owned by this task."},
-							"depends_on":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Task IDs that must finish before this starts."},
-							"instructions": map[string]any{"type": "string", "description": "Detailed implementation and verification instructions."},
-						},
-						"required": []string{"id", "worker", "title", "instructions"},
-					},
-				},
-			}, "goal", "tasks"),
+				"goal":       map[string]any{"type": "string", "description": "High-level swarm mission goal."},
+				"tasks_json": map[string]any{"type": "string", "description": "JSON array of 1..6 task objects: [{\"id\":\"t1\",\"worker\":\"w1\",\"title\":\"...\",\"owned_paths\":[\"file.txt\"],\"depends_on\":[],\"instructions\":\"...\"}]"},
+			}, "goal", "tasks_json"),
 		)
 	case RoleSwarmWorker:
 		defs := append(readOnlyDefs(), writeExecDefs()...)
@@ -236,7 +221,7 @@ func DefsForRole(role Role) []llm.ToolDef {
 		return append(defs,
 			fnDef("finish_task", "Mark the assigned swarm task complete with summary and changed files.", map[string]any{
 				"summary":       map[string]any{"type": "string", "description": "What was implemented and verified."},
-				"files_changed": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "List of created/modified/deleted file paths."},
+				"files_changed": map[string]any{"type": "string", "description": "Comma-separated list of created/modified/deleted file paths."},
 			}, "summary"),
 		)
 	case RoleSwarmVerifier:

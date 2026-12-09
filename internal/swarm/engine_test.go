@@ -31,18 +31,20 @@ func TestSwarmDAGBoardAndVerifier(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(sys, "Swarm Coordinator"):
-			spawnArgs := `{"goal":"build a and b then verify","tasks":[` +
-				`{"id":"t1","worker":"w1","title":"write a","instructions":"create a.txt"},` +
+			tasksJSON := `[{"id":"t1","worker":"w1","title":"write a","instructions":"create a.txt"},` +
 				`{"id":"t2","worker":"w2","title":"write b","instructions":"create b.txt"},` +
-				`{"id":"t3","worker":"w3","title":"merge","depends_on":["t1","t2"],"instructions":"create c.txt"}` +
-				`]}`
+				`{"id":"t3","worker":"w3","title":"merge","depends_on":["t1","t2"],"instructions":"create c.txt"}]`
+			argBytes, _ := json.Marshal(map[string]string{
+				"goal":       "build a and b then verify",
+				"tasks_json": tasksJSON,
+			})
 			resp := map[string]any{
 				"model": req.Model,
 				"choices": []any{map[string]any{
 					"message": map[string]any{
 						"tool_calls": []any{map[string]any{
 							"id": "coord_1", "type": "function",
-							"function": map[string]any{"name": "spawn_swarm", "arguments": spawnArgs},
+							"function": map[string]any{"name": "spawn_swarm", "arguments": string(argBytes)},
 						}},
 					},
 				}},
@@ -83,7 +85,7 @@ func TestSwarmDAGBoardAndVerifier(t *testing.T) {
 						"message": map[string]any{
 							"tool_calls": []any{map[string]any{
 								"id": "w_done", "type": "function",
-								"function": map[string]any{"name": "finish_task", "arguments": `{"summary":"ok"}`},
+								"function": map[string]any{"name": "finish_task", "arguments": `{"summary":"ok","files_changed":"a.txt, b.txt"}`},
 							}},
 						},
 					}},
