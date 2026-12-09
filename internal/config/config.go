@@ -70,7 +70,7 @@ func Load() (Config, error) {
 	for _, candidate := range CandidatePaths() {
 		raw, err := os.ReadFile(candidate)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 				continue
 			}
 			return Config{}, fmt.Errorf("read config %s: %w", candidate, err)

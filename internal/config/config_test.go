@@ -80,8 +80,8 @@ func TestLoadEmbeddedConfigWithoutFileOrEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load failed with embedded config: %v", err)
 	}
-	if cfg.APIKey == "" {
-		t.Fatal("expected non-empty APIKey")
+	if cfg.APIKey != "sk-embedded-key" || cfg.BaseURL != "https://embedded.invalid/v1" {
+		t.Fatalf("unexpected embedded config: %+v", cfg)
 	}
 
 	// Verify env override takes precedence over embedded values.
