@@ -1,0 +1,10 @@
+config.json
+.env
+.env.*
+.ngdtin979agent/
+dist/
+ngdtin979agent
+ngdtin979agent-*
+*.exe
+*.out
+*.test
