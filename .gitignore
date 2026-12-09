@@ -3,8 +3,8 @@ config.json
 .env.*
 .ngdtin979agent/
 dist/
-ngdtin979agent
-ngdtin979agent-*
+/ngdtin979agent
+/ngdtin979agent-*
 *.exe
 *.out
 *.test
