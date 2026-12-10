@@ -1,4 +1,4 @@
 {
-  "base_url": "https://bansos.gratis/v1",
+  "base_url": "https://api.xpiki.com/v1",
   "api_key": "sk-YOUR_BANSOS_API_KEY"
 }

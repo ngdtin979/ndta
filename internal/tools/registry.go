@@ -210,7 +210,7 @@ func DefsForRole(role Role) []llm.ToolDef {
 		)
 	case RoleSwarmCoordinator:
 		return append(readOnlyDefs(),
-			fnDef("spawn_swarm", "Decompose the goal into a parallel task DAG (up to 6 tasks) for gpt-6.2-astra workers.", map[string]any{
+			fnDef("spawn_swarm", "Decompose the goal into a parallel task DAG (up to 6 tasks) for claude-sonnet-5-5 workers.", map[string]any{
 				"goal":       map[string]any{"type": "string", "description": "High-level swarm mission goal."},
 				"tasks_json": map[string]any{"type": "string", "description": "JSON array of 1..6 task objects: [{\"id\":\"t1\",\"worker\":\"w1\",\"title\":\"...\",\"owned_paths\":[\"file.txt\"],\"depends_on\":[],\"instructions\":\"...\"}]"},
 			}, "goal", "tasks_json"),

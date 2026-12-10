@@ -19,10 +19,10 @@ const (
 )
 
 var skipDirs = map[string]bool{
-	".git":          true,
-	"node_modules":  true,
-	"__pycache__":   true,
-	".venv":         true,
+	".git":            true,
+	"node_modules":    true,
+	"__pycache__":     true,
+	".venv":           true,
 	".ngdtin979agent": true,
 }
 
@@ -42,8 +42,63 @@ func resolvePath(workspace, raw string) string {
 	return filepath.Clean(filepath.Join(workspace, p))
 }
 
+// workspacePath resolves a tool path while keeping all filesystem operations
+// inside the active workspace. This is important because agents run in
+// full-auto mode and model output must not be able to escape the repository.
+func workspacePath(workspace, raw string) (string, error) {
+	root, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", err
+	}
+	root = filepath.Clean(root)
+	target := resolvePath(root, raw)
+	target, err = filepath.Abs(target)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q is outside workspace", raw)
+	}
+
+	// Prevent a symlink inside the workspace from redirecting an operation
+	// outside it. For new files, validate the nearest existing parent.
+	check := target
+	for {
+		if _, statErr := os.Lstat(check); statErr == nil {
+			resolved, evalErr := filepath.EvalSymlinks(check)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			resolved, evalErr = filepath.Abs(resolved)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			resolvedRel, relErr := filepath.Rel(root, resolved)
+			if relErr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("path %q resolves outside workspace", raw)
+			}
+			break
+		}
+		parent := filepath.Dir(check)
+		if parent == check {
+			break
+		}
+		check = parent
+	}
+	return target, nil
+}
+
+func toolPathError(raw string, err error) string {
+	return fmt.Sprintf("Error: invalid workspace path %q: %v", raw, err)
+}
+
 func execReadFile(workspace string, args map[string]any) string {
-	target := resolvePath(workspace, strArg(args, "path"))
+	rawPath := strArg(args, "path")
+	target, pathErr := workspacePath(workspace, rawPath)
+	if pathErr != nil {
+		return toolPathError(rawPath, pathErr)
+	}
 	f, err := os.Open(target)
 	if err != nil {
 		return fmt.Sprintf("Error opening %s: %v", target, err)
@@ -94,7 +149,11 @@ func execReadFile(workspace string, args map[string]any) string {
 }
 
 func execListDir(workspace string, args map[string]any) string {
-	dir := resolvePath(workspace, strArg(args, "path"))
+	rawPath := strArg(args, "path")
+	dir, pathErr := workspacePath(workspace, rawPath)
+	if pathErr != nil {
+		return toolPathError(rawPath, pathErr)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Sprintf("Error listing %s: %v", dir, err)
@@ -132,7 +191,10 @@ func execFindFiles(workspace string, args map[string]any) string {
 	if pat == "" {
 		return "Error: pattern is required."
 	}
-	root := resolvePath(workspace, strArg(args, "path"))
+	root, pathErr := workspacePath(workspace, strArg(args, "path"))
+	if pathErr != nil {
+		return toolPathError(strArg(args, "path"), pathErr)
+	}
 	patLower := strings.ToLower(pat)
 
 	var found []string
@@ -182,7 +244,10 @@ func execSearchText(workspace string, args map[string]any) string {
 	if pat == "" {
 		return "Error: pattern is required."
 	}
-	root := resolvePath(workspace, strArg(args, "path"))
+	root, pathErr := workspacePath(workspace, strArg(args, "path"))
+	if pathErr != nil {
+		return toolPathError(strArg(args, "path"), pathErr)
+	}
 	re, err := regexp.Compile(pat)
 	if err != nil {
 		re = regexp.MustCompile(regexp.QuoteMeta(pat))
@@ -270,7 +335,11 @@ func atomicWriteFile(path string, content []byte, perm os.FileMode) error {
 }
 
 func execWriteFile(env Env, args map[string]any) string {
-	target := resolvePath(env.Workspace, strArg(args, "path"))
+	rawPath := strArg(args, "path")
+	target, pathErr := workspacePath(env.Workspace, rawPath)
+	if pathErr != nil {
+		return toolPathError(rawPath, pathErr)
+	}
 	content := strArg(args, "content")
 
 	unlock := env.Locker.Lock(target)
@@ -292,7 +361,11 @@ func execWriteFile(env Env, args map[string]any) string {
 }
 
 func execEditFile(env Env, args map[string]any) string {
-	targetPath := resolvePath(env.Workspace, strArg(args, "path"))
+	rawPath := strArg(args, "path")
+	targetPath, pathErr := workspacePath(env.Workspace, rawPath)
+	if pathErr != nil {
+		return toolPathError(rawPath, pathErr)
+	}
 	target := strArg(args, "target")
 	replacement := strArg(args, "replacement")
 	if target == "" {
@@ -324,7 +397,11 @@ func execEditFile(env Env, args map[string]any) string {
 }
 
 func execDeleteFile(env Env, args map[string]any) string {
-	target := resolvePath(env.Workspace, strArg(args, "path"))
+	rawPath := strArg(args, "path")
+	target, pathErr := workspacePath(env.Workspace, rawPath)
+	if pathErr != nil {
+		return toolPathError(rawPath, pathErr)
+	}
 	unlock := env.Locker.Lock(target)
 	defer unlock()
 

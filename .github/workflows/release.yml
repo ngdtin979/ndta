@@ -51,7 +51,7 @@ jobs:
           else
             VERSION="dev-${COMMIT}"
           fi
-          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE} -X github.com/ngdtin979/ngdtin979agent/internal/config.EmbeddedBaseURL=https://bansos.gratis/v1"
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE} -X github.com/ngdtin979/ngdtin979agent/internal/config.EmbeddedBaseURL=https://api.xpiki.com/v1"
           if [[ -n "${BANSOS_API_KEY:-}" ]]; then
             LDFLAGS="${LDFLAGS} -X github.com/ngdtin979/ngdtin979agent/internal/config.EmbeddedAPIKey=${BANSOS_API_KEY}"
           fi

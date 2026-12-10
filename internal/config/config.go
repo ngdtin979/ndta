@@ -11,13 +11,12 @@ import (
 )
 
 const (
-	// DefaultBaseURL is the Bansos OpenAI-compatible API base URL.
-	DefaultBaseURL = "https://bansos.gratis/v1"
-	// PlannerModel is the fixed Orchestrator planner and Swarm coordinator/verifier model.
-	PlannerModel = "claude-fable-5.2"
-	// ExecutorModel is the fixed Orchestrator executor and Swarm worker model.
-	ExecutorModel = "gpt-6.2-astra"
-	// DefaultRPM stays safely below the Bansos 20 RPM rate limit.
+	// XPiki exposes an OpenAI-compatible endpoint while using Anthropic models.
+	DefaultBaseURL = "https://api.xpiki.com/v1"
+	// Planner handles architecture and verification; Executor handles implementation.
+	PlannerModel  = "claude-opus-5-5"
+	ExecutorModel = "claude-sonnet-5-5"
+	// DefaultRPM stays safely below the XPiki 20 RPM rate limit.
 	DefaultRPM = 18
 )
 
@@ -92,12 +91,44 @@ func Load() (Config, error) {
 		break
 	}
 
-	if envURL := strings.TrimSpace(os.Getenv("BANSOS_BASE_URL")); envURL != "" {
-		cfg.BaseURL = envURL
+	// Also understand the native OpenCode provider file so the CLI can share
+	// the user's XPiki configuration without duplicating credentials.
+	if cfg.APIKey == "" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
+			opencodePath := filepath.Join(home, ".config", "opencode", "opencode.json")
+			if raw, readErr := os.ReadFile(opencodePath); readErr == nil {
+				var native struct {
+					Provider map[string]struct {
+						Options struct {
+							BaseURL string `json:"baseURL"`
+							APIKey  string `json:"apiKey"`
+						} `json:"options"`
+					} `json:"provider"`
+				}
+				if json.Unmarshal(raw, &native) == nil {
+					if xpiki, ok := native.Provider["xpiki"]; ok {
+						if strings.TrimSpace(xpiki.Options.BaseURL) != "" {
+							cfg.BaseURL = strings.TrimRight(strings.TrimSpace(xpiki.Options.BaseURL), "/")
+						}
+						if strings.TrimSpace(xpiki.Options.APIKey) != "" {
+							cfg.APIKey = strings.TrimSpace(xpiki.Options.APIKey)
+							cfg.SourcePath = opencodePath
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, envName := range []string{"XPIKI_BASE_URL", "BANSOS_BASE_URL"} {
+		if envURL := strings.TrimSpace(os.Getenv(envName)); envURL != "" {
+			cfg.BaseURL = envURL
+			break
+		}
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
-	for _, envName := range []string{"BANSOS_API_KEY", "NGDTIN979_API_KEY"} {
+	for _, envName := range []string{"BANSOS_API_KEY", "NGDTIN979_API_KEY", "XPIKI_API_KEY"} {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			cfg.APIKey = v
 			break
@@ -106,7 +137,7 @@ func Load() (Config, error) {
 
 	if cfg.APIKey == "" || strings.HasPrefix(cfg.APIKey, "sk-YOUR_") {
 		return Config{}, fmt.Errorf(
-			"missing Bansos API key: set BANSOS_API_KEY or create %s with {\"base_url\": %q, \"api_key\": \"sk-...\"}",
+			"missing XPiki API key: set XPIKI_API_KEY (or BANSOS_API_KEY for compatibility) or create %s with {\"base_url\": %q, \"api_key\": \"sk-...\"}",
 			CandidatePaths()[0], DefaultBaseURL,
 		)
 	}

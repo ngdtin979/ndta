@@ -25,16 +25,16 @@ const (
 	maxVerifierSteps   = 12
 )
 
-const coordinatorPrompt = `You are the Swarm Coordinator (claude-fable-5.2) in ngdtin979agent.
+const coordinatorPrompt = `You are the Swarm Coordinator (claude-opus-5-5) in ngdtin979agent.
 Workspace: %s
 
 Your job:
 1. Inspect the workspace quickly with read-only tools if needed.
-2. Call spawn_swarm(goal=..., tasks_json=...) where tasks_json is a compact JSON array string of 1 to 6 tasks for parallel gpt-6.2-astra workers:
+2. Call spawn_swarm(goal=..., tasks_json=...) where tasks_json is a compact JSON array string of 1 to 6 tasks for parallel claude-sonnet-5-5 workers:
    [{"id":"t1","worker":"w1","title":"...","owned_paths":["file.txt"],"depends_on":[],"instructions":"..."}]
 3. Give non-overlapping owned_paths whenever tasks run in parallel, set depends_on only where strict ordering is required, and specify exact verification steps in instructions.`
 
-const workerPrompt = `You are Swarm Worker "%s" (gpt-6.2-astra) in ngdtin979agent.
+const workerPrompt = `You are Swarm Worker "%s" (claude-sonnet-5-5) in ngdtin979agent.
 Workspace: %s
 Swarm Goal: %s
 Permissions: FULL AUTO (--dangerously-skip-permissions).
@@ -49,7 +49,7 @@ Rules:
 2. Implement and verify your changes thoroughly using workspace tools.
 3. Call finish_task(summary=..., files_changed="path1, path2") when done.`
 
-const verifierPrompt = `You are the Swarm Verifier (claude-fable-5.2) in ngdtin979agent.
+const verifierPrompt = `You are the Swarm Verifier (claude-opus-5-5) in ngdtin979agent.
 Workspace: %s
 Goal: %s
 
@@ -398,6 +398,16 @@ func (e *Engine) runDAG(ctx context.Context, store *Store, tracker *tools.Change
 			}
 		}
 		if pendingOrRunning == 0 && len(toLaunch) == 0 {
+			final := store.Snapshot()
+			var failures []string
+			for _, task := range final.Tasks {
+				if task.Status == TaskFailed || task.Status == TaskSkipped {
+					failures = append(failures, fmt.Sprintf("%s: %s", task.ID, task.Error))
+				}
+			}
+			if len(failures) > 0 {
+				return fmt.Errorf("swarm tasks did not complete: %s", strings.Join(failures, "; "))
+			}
 			return nil
 		}
 
@@ -634,7 +644,7 @@ func (e *Engine) runVerifier(
 			content, calls = llm.ParseFallbackToolCalls(content)
 		}
 		if len(calls) == 0 {
-			return true, content, nil
+			return false, "verifier did not return an explicit approve_swarm or reject_swarm decision", nil
 		}
 
 		var aContent any
@@ -665,7 +675,7 @@ func (e *Engine) runVerifier(
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: res})
 		}
 	}
-	return true, "Verifier completed.", nil
+	return false, "verifier exceeded maximum steps without an explicit decision", nil
 }
 
 func recordUsage(store *Store, worker string, usage *llm.Usage) {

@@ -1,4 +1,4 @@
-// ngdtin979agent is an autonomous Orchestrator and Swarm coding CLI powered by Bansos.
+// ngdtin979agent is an autonomous Orchestrator and Swarm coding CLI powered by XPiki.
 package main
 
 import (

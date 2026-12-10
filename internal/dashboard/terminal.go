@@ -99,7 +99,7 @@ func printHUD(out io.Writer, st swarm.RunState, webURL string) {
 	fmt.Fprintf(out, "Goal    : %s\n", st.Goal)
 	fmt.Fprintf(out, "Progress: %s %d/%d tasks | Tokens: %d (%d req)\n", bar, done, len(st.Tasks), st.TotalTokens, st.Requests)
 
-	fmt.Fprintln(out, "\n--- Workers (gpt-6.2-astra) ---")
+	fmt.Fprintln(out, "\n--- Workers (claude-sonnet-5-5) ---")
 	if len(st.Workers) == 0 {
 		fmt.Fprintln(out, "(none)")
 	} else {

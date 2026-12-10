@@ -61,6 +61,40 @@ func TestWorkspaceToolsLifecycle(t *testing.T) {
 	}
 }
 
+func TestWorkspaceToolsRejectEscape(t *testing.T) {
+	ws := t.TempDir()
+	env := Env{Workspace: ws, Locker: NewPathLocker(), Tracker: NewChangeTracker()}
+	allowed := AllowedSet(DefsForRole(RoleExecutor))
+
+	outside := filepath.Join(filepath.Dir(ws), "outside-agent-test.txt")
+	_ = os.Remove(outside)
+	defer os.Remove(outside)
+	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"../outside-agent-test.txt","content":"must not write"}`)
+	if !strings.Contains(res, "outside workspace") {
+		t.Fatalf("expected workspace escape to be rejected, got: %s", res)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("escape target was created, stat err=%v", err)
+	}
+}
+
+func TestWorkspaceToolsRejectSymlinkEscape(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(ws, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	env := Env{Workspace: ws, Locker: NewPathLocker(), Tracker: NewChangeTracker()}
+	allowed := AllowedSet(DefsForRole(RoleExecutor))
+	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"link/escaped.txt","content":"must not write"}`)
+	if !strings.Contains(res, "outside workspace") {
+		t.Fatalf("expected symlink escape to be rejected, got: %s", res)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "escaped.txt")); !os.IsNotExist(err) {
+		t.Fatalf("symlink escape target was created, stat err=%v", err)
+	}
+}
+
 func TestPlannerCannotWrite(t *testing.T) {
 	ws := t.TempDir()
 	env := Env{Workspace: ws}

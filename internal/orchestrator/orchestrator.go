@@ -1,4 +1,4 @@
-// Package orchestrator coordinates the fixed claude-fable-5.2 Planner and gpt-6.2-astra Executor loop.
+// Package orchestrator coordinates the fixed claude-opus-5-5 Planner and claude-sonnet-5-5 Executor loop.
 package orchestrator
 
 import (
@@ -47,7 +47,7 @@ func NewSession(client *llm.Client, workspace string, out io.Writer) *Session {
 	}
 }
 
-// RunTurn processes a single user prompt using Planner (claude-fable-5.2) and Executor (gpt-6.2-astra).
+// RunTurn processes a single user prompt using Planner (claude-opus-5-5) and Executor (claude-sonnet-5-5).
 func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error) {
 	summary := discoverWorkspace(s.Workspace)
 	plannerSys := fmt.Sprintf(plannerSystemTemplate, s.Workspace, summary)
