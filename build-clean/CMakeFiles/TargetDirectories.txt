@@ -1,0 +1,7 @@
+/root/ngdtin979agent/build-clean/CMakeFiles/ngdtin979agent-cpp.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/edit_cache.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/rebuild_cache.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/list_install_components.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/install.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/install/local.dir
+/root/ngdtin979agent/build-clean/CMakeFiles/install/strip.dir

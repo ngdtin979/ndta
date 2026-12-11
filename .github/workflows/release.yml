@@ -1,101 +1,45 @@
-name: Cloud Build & Release
+name: Native C++ Build & Release
 
 on:
   push:
-    branches:
-      - main
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  test:
-    name: Vet & Race Tests
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-          cache: false
-      - name: Go vet
-        run: go vet ./...
-      - name: Go test with race detector
-        run: go test -race -v ./...
-
   build-and-release:
-    name: Cross-Compile & Publish Release
-    needs: test
+    name: Build Native C++20 Release
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-          cache: false
-
-      - name: Cross-compile native C++ Linux binary
+      - name: Install native dependencies
         run: |
-          set -euo pipefail
-          mkdir -p dist
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build libcurl4-openssl-dev nlohmann-json3-dev
-          cmake -S . -B build-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-cpp -j"$(nproc)"
-          install -m 0755 build-cpp/ngdtin979agent-cpp dist/ngdtin979agent-native-linux-amd64
-
-      - name: Cross-compile static binaries
-        env:
-          XPIKI_BASE_URL: https://api.xpiki.com/v1
-        shell: bash
+          sudo apt-get install -y cmake ninja-build g++ libcurl4-openssl-dev nlohmann-json3-dev
+      - name: Build and smoke test
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ./build/ngdtin979agent-cpp --version
+      - name: Package native Linux binary
         run: |
           set -euo pipefail
           mkdir -p dist
-          COMMIT="${GITHUB_SHA::7}"
-          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            VERSION="${GITHUB_REF_NAME}"
-          else
-            VERSION="dev-${COMMIT}"
-          fi
-          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE} -X github.com/ngdtin979/ngdtin979agent/internal/config.EmbeddedBaseURL=${XPIKI_BASE_URL}"
-
-          build_target() {
-            local os="$1" arch="$2" out="$3"
-            echo "Building ${out} (${os}/${arch})..."
-            CGO_ENABLED=0 GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="${LDFLAGS}" -o "dist/${out}" ./cmd/ngdtin979agent
-          }
-
-          build_target linux arm64 ngdtin979agent-linux-arm64
-          build_target linux amd64 ngdtin979agent-linux-amd64
-          build_target darwin arm64 ngdtin979agent-darwin-arm64
-          build_target windows amd64 ngdtin979agent-windows-amd64.exe
-
-           sha256sum dist/ngdtin979agent-native-linux-amd64 >> /tmp/native.sha256
-           (cd dist && sha256sum ngdtin979agent-* > SHA256SUMS.txt)
+          install -m 0755 build/ngdtin979agent-cpp dist/ngdtin979agent-linux-amd64
+          sha256sum dist/ngdtin979agent-linux-amd64 > dist/SHA256SUMS.txt
           ls -lh dist
-
-      - name: Publish GitHub Release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
         run: |
           set -euo pipefail
-          COMMIT="${GITHUB_SHA::7}"
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release upload "${TAG}" dist/* --clobber
-            else
-              gh release create "${TAG}" dist/* --title "${TAG}" --notes "Cloud build for ${TAG} (${COMMIT})"
-            fi
-          fi
-
+          commit="${GITHUB_SHA::7}"
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest dist/* --clobber
           else
-            gh release create latest dist/* --title "Latest Cloud Build" --notes "Latest static cloud build (${COMMIT})"
+            gh release create latest dist/* --title "Latest Native C++ Build" --notes "Native C++20 cloud agent (${commit})"
           fi
