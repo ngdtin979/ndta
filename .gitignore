@@ -2,7 +2,7 @@ config.json
 .env
 .env.*
 .ngdtin979agent/
-dist/
+build-cpp/
 /ngdtin979agent
 /ngdtin979agent-*
 *.exe

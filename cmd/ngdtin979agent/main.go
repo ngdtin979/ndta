@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -66,11 +67,16 @@ func run() int {
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-sigCh
-		cancel()
-		proc.KillAll()
-		fmt.Fprintln(os.Stderr, "\n[ngdtin979agent] terminated.")
-		os.Exit(130)
+		for sig := range sigCh {
+			if sig == os.Interrupt {
+				proc.KillAll()
+				fmt.Fprintln(os.Stderr, "\n[ngdtin979agent] Ctrl+C cancels active child commands; Ctrl+D exits.")
+				continue
+			}
+			cancel()
+			proc.KillAll()
+			return
+		}
 	}()
 
 	reader := bufio.NewReader(os.Stdin)
@@ -140,6 +146,9 @@ func run() int {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
 			if err := runInput(rootCtx, trimmed, orch, swEngine, isInteractiveTTY(), threadPath, threadID); err != nil {
+				if errors.Is(err, io.EOF) {
+					return 0
+				}
 				if errors.Is(err, context.Canceled) {
 					return 130
 				}
@@ -147,7 +156,11 @@ func run() int {
 			}
 		}
 		if readErr != nil {
-			return 0
+			if errors.Is(readErr, io.EOF) {
+				fmt.Fprintln(os.Stdout, "\nBye.")
+				return 0
+			}
+			return 1
 		}
 	}
 }
@@ -227,8 +240,11 @@ func dispatchInput(
 			dashboard.ShowTerminalDashboard(ctx, swEngine, os.Stdin, os.Stdout, interactive)
 			return nil
 
+		case "/exit", "/quit":
+			return io.EOF
+
 		default:
-			fmt.Println("Only /swarm and /swarm-dashboard are available (Ctrl+C to exit).")
+			fmt.Println("Unknown command. Available: /swarm <goal>, /swarm-dashboard, /exit (Ctrl+D exits).")
 			return nil
 		}
 	}
@@ -245,7 +261,7 @@ func printBanner(cwd string) {
 	fmt.Printf("│ planner  %-48s │\n", config.PlannerModel)
 	fmt.Printf("│ executor %-48s │\n", config.ExecutorModel)
 	fmt.Printf("│ workspace %-47s │\n", truncateBanner(cwd, 47))
-	fmt.Println("│ commands  /swarm <goal> · /swarm-dashboard · Ctrl+C       │")
+	fmt.Println("│ commands  /swarm <goal> · /swarm-dashboard · /exit · Ctrl+D │")
 	fmt.Println("╰────────────────────────────────────────────────────────────╯")
 }
 

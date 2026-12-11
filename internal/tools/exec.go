@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -62,11 +63,38 @@ func execRunCommand(ctx context.Context, workspace string, args map[string]any) 
 }
 
 func execGitStatus(ctx context.Context, workspace string, args map[string]any) string {
+	path := strings.TrimSpace(strArg(args, "path"))
+	if path != "" {
+		candidate := path
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(workspace, candidate)
+		}
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			root, err := gitRoot(ctx, candidate)
+			if err != nil {
+				return fmt.Sprintf("exit_code=0\nnot_a_git_repository=true\npath=%s\nmessage=directory is not a Git repository", candidate)
+			}
+			return runProcess(ctx, root, "git", []string{"status", "--short", "--branch"}, 0)
+		}
+	}
 	cmdArgs := []string{"status", "--short", "--branch"}
-	if p := strings.TrimSpace(strArg(args, "path")); p != "" {
-		cmdArgs = append(cmdArgs, "--", p)
+	if path != "" {
+		cmdArgs = append(cmdArgs, "--", path)
 	}
 	return runProcess(ctx, workspace, "git", cmdArgs, 0)
+}
+
+func gitRoot(ctx context.Context, directory string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", directory, "rev-parse", "--show-toplevel")
+	output, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	root := strings.TrimSpace(string(output))
+	if root == "" {
+		return "", errors.New("empty git root")
+	}
+	return root, nil
 }
 
 func execGitDiff(ctx context.Context, workspace string, args map[string]any) string {
