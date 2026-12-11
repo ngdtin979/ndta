@@ -42,6 +42,20 @@ public:
     ~RawTerminal(){if(active_)tcsetattr(STDIN_FILENO,TCSAFLUSH,&old_);}
 };
 
+class AlternateScreen {
+    bool active_=false;
+public:
+    void enable(){
+        if(isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){
+            std::cout<<"\033[?1049h\033[?25l"<<std::flush;
+            active_=true;
+        }
+    }
+    ~AlternateScreen(){
+        if(active_)std::cout<<"\033[?25h\033[?1049l\n"<<std::flush;
+    }
+};
+
 static size_t writeBody(char* p,size_t s,size_t n,void* u){static_cast<std::string*>(u)->append(p,s*n);return s*n;}
 static size_t writeStream(char* p,size_t s,size_t n,void* u){
     auto* out=static_cast<std::string*>(u); std::string chunk(p,s*n); *out+=chunk; std::stringstream ss(chunk); std::string line;
@@ -178,13 +192,12 @@ static std::optional<std::string> editLine(){
     static std::vector<std::string> history;
     if(!isatty(STDIN_FILENO)){std::string x;if(!std::getline(std::cin,x))return{};return x;}
     RawTerminal raw;if(!raw.enable())return{};
-    std::cout<<"\033[?1049h\033[?25l"<<std::flush;
     std::string x;size_t cur=0,historyPos=history.size(),selected=0;drawEditor(x,cur,selected);
     for(;;){
-        char c;if(read(STDIN_FILENO,&c,1)!=1){std::cout<<"\033[?25h\033[?1049l"<<std::flush;return{};}
-        if(c==4){std::cout<<"\033[?25h\033[?1049l\n"<<std::flush;return{};}
-        if(c==3){std::cout<<"\033[?25h\033[?1049l\n"<<ansi::yellow<<"Đã hủy dòng lệnh."<<ansi::reset<<"\n"<<std::flush;return std::string{};}
-        if(c=='\n'||c=='\r'){std::cout<<"\033[?25h\033[?1049l\n"<<std::flush;if(!x.empty()&&(history.empty()||history.back()!=x))history.push_back(x);return x;}
+        char c;if(read(STDIN_FILENO,&c,1)!=1){return{};}
+        if(c==4){return{};}
+        if(c==3){std::cout<<"\n"<<ansi::yellow<<"Đã hủy dòng lệnh."<<ansi::reset<<"\n"<<std::flush;return std::string{};}
+        if(c=='\n'||c=='\r'){std::cout<<"\n"<<std::flush;if(!x.empty()&&(history.empty()||history.back()!=x))history.push_back(x);return x;}
         if(c==1)cur=0;
         else if(c==5)cur=x.size();
         else if(c==21){x.erase(0,cur);cur=0;}
@@ -227,7 +240,7 @@ int main(int argc,char**argv){
     if(geteuid()!=0){std::cerr<<"cần quyền root/sudo (euid="<<geteuid()<<")\n";return 1;}
     std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}
-    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?"thread-native":safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);banner();
+    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?"thread-native":safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);AlternateScreen screen;if(prompt.empty())screen.enable();banner();
     auto turn=[&](const std::string& user){
         history.push_back({"user",user,"",json{}});compactHistory(history);std::string instructions=projectInstructions(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}},{"user",user,"",json{}}};auto planR=client.chat("claude-opus-5-5",planner,{},false);std::string plan=responseText(planR);std::cout<<ansi::magenta<<"\n[KẾ HOẠCH]\n"<<plan<<ansi::reset<<"\n";
         std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn."+instructions,"",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
