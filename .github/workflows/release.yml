@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           install -m 0755 build/ngdtin979agent-cpp dist/ngdtin979agent-linux-amd64
-          sha256sum dist/ngdtin979agent-linux-amd64 > dist/SHA256SUMS.txt
+          (cd dist && sha256sum ngdtin979agent-linux-amd64 > SHA256SUMS.txt)
           ls -lh dist
       - name: Publish release
         env:
@@ -39,7 +39,7 @@ jobs:
           set -euo pipefail
           commit="${GITHUB_SHA::7}"
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest dist/* --clobber
+            gh release upload latest dist/ngdtin979agent-linux-amd64 dist/SHA256SUMS.txt --clobber
           else
             gh release create latest dist/* --title "Latest Native C++ Build" --notes "Native C++20 cloud agent (${commit})"
           fi
