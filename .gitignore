@@ -8,3 +8,5 @@ build-cpp/
 *.exe
 *.out
 *.test
+
+build-clean/
