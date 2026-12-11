@@ -209,9 +209,21 @@ static const char* statusVietnamese(native_swarm::Status s){switch(s){case nativ
 
 static void banner(){std::cout<<ansi::cyan<<ansi::bold<<"╭────────────────────────────────────────────────────────────╮\n│ ndta                 TRỢ LÝ ĐÁM MÂY TOÀN QUYỀN           │\n├────────────────────────────────────────────────────────────┤\n"<<ansi::reset<<"│ lập kế hoạch  claude-opus-5-5                             │\n│ thực thi      claude-sonnet-5-5                           │\n│ /swarm /diagnostics /resume /exit · Ctrl+D thoát          │\n"<<ansi::cyan<<"╰────────────────────────────────────────────────────────────╯"<<ansi::reset<<"\n";}
 
+static int updateFromGitHub(){
+    constexpr const char* repo="ngdtin979/ndta";
+    constexpr const char* installer="https://raw.githubusercontent.com/ngdtin979/ndta/main/install.sh";
+    std::cout<<"Đang cập nhật ndta từ GitHub...\n"<<std::flush;
+    std::string command="bash -o pipefail -c \"curl --fail --location --silent --show-error --retry 3 '"+std::string(installer)+"' | bash\"";
+    int status=std::system(command.c_str());
+    if(status!=0){std::cerr<<"Cập nhật thất bại (mã "+std::to_string(status)+")\n";return 1;}
+    std::cout<<"Đã cập nhật ndta từ "+std::string(repo)+".\n";
+    return 0;
+}
+
 int main(int argc,char**argv){
-    if(argc>1&&std::string_view(argv[1])=="--version"){std::cout<<"ndta "<<NGDTIN979_VERSION<<" (native C++20)\n";return 0;}
-    if(argc>1&&(std::string_view(argv[1])=="--help"||std::string_view(argv[1])=="-h")){std::cout<<"Cách dùng: sudo ndta [-p yêu_cầu] [--resume luồng]\nChế độ tự động toàn quyền được tích hợp sẵn; không cần --dangerously-skip-permissions.\nLệnh: /swarm /swarm-dashboard /diagnostics /resume /exit; Ctrl+D để thoát.\n";return 0;}
+    if(argc>1&&std::string_view(argv[1])=="--version"){std::cout<<"ndta "<<NDTA_VERSION<<" (native C++20)\n";return 0;}
+    if(argc>1&&std::string_view(argv[1])=="--update")return updateFromGitHub();
+    if(argc>1&&(std::string_view(argv[1])=="--help"||std::string_view(argv[1])=="-h")){std::cout<<"Cách dùng: sudo ndta [-p yêu_cầu] [--resume luồng]\nChế độ tự động toàn quyền được tích hợp sẵn; không cần --dangerously-skip-permissions.\nTùy chọn: --update cập nhật binary mới nhất từ GitHub; --version; --help.\nLệnh: /swarm /swarm-dashboard /diagnostics /resume /exit; Ctrl+D để thoát.\n";return 0;}
     if(geteuid()!=0){std::cerr<<"cần quyền root/sudo (euid="<<geteuid()<<")\n";return 1;}
     std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}

@@ -30,6 +30,16 @@ Chế độ tự động toàn quyền là lõi mặc định, không cần truy
 - `Ctrl+D`: thoát.
 - `Ctrl+C`: hủy dòng đang nhập.
 
+## Cập nhật
+
+Cập nhật binary lên bản phát hành mới nhất trên GitHub, không cần compiler hoặc source code:
+
+```bash
+sudo ndta --update
+```
+
+`--update` tải `install.sh` từ repository chính thức, tải binary kèm SHA256 và thay thế `/usr/local/bin/ndta`.
+
 ## Lệnh
 
 ```text
@@ -53,4 +63,9 @@ Bản phát hành mới nhất:
 
 https://github.com/ngdtin979/ndta/releases/tag/latest
 
-Mục tiêu hiện tại là Linux x86_64. GitHub Actions build, kiểm tra checksum và publish binary; VPS chỉ tải về rồi sử dụng.
+- GitHub Actions build, kiểm tra checksum và publish binary; VPS chỉ tải về rồi sử dụng.
+- `--update` cập nhật binary trực tiếp từ GitHub Releases.
+
+## Phạm vi cloud
+
+ndta hiện là cloud-connected: model inference chạy qua XPiki API, còn mã nguồn/build/release được GitHub Actions đảm nhiệm. TUI và quyền truy cập file/shell vẫn chạy trên máy người dùng để agent có thể sửa workspace. GitHub không cung cấp một terminal SSH tương tác luôn chạy miễn phí, vì vậy không thể chuyển toàn bộ runtime của ndta lên GitHub mà vẫn giữ nguyên mô hình hoạt động hiện tại. Có thể mở rộng sau bằng GitHub Actions workflow_dispatch cho các tác vụ headless, nhưng API key, workspace và log cần được quản lý riêng.

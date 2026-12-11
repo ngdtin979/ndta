@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-REPO="${NGDTIN979_REPO:-ngdtin979/ndta}"
+REPO="${NDTA_REPO:-ngdtin979/ndta}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 BASE_URL="https://github.com/${REPO}/releases/download/latest"
 

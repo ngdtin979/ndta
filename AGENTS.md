@@ -9,7 +9,7 @@ Lệnh kiểm tra dành cho workflow:
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-./build/ndta-cpp --version
+./build/ndta --version
 ```
 
 Không đưa lại mã Go, module Go hoặc workflow Go. Khóa API phải chỉ tồn tại trong bộ nhớ và tuyệt đối không commit secret. Agent hoạt động cloud-only, yêu cầu root trên Unix và luôn chạy chế độ tự động toàn quyền. Tùy chọn `--dangerously-skip-permissions` chỉ được chấp nhận để tương thích ngược, không còn bắt buộc.

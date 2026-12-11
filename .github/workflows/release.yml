@@ -24,12 +24,12 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j"$(nproc)"
-          ./build/ndta-cpp --version
+          ./build/ndta --version
       - name: Package native Linux binary
         run: |
           set -euo pipefail
           mkdir -p dist
-          install -m 0755 build/ndta-cpp dist/ndta-linux-amd64
+          install -m 0755 build/ndta dist/ndta-linux-amd64
           (cd dist && sha256sum ndta-linux-amd64 > SHA256SUMS.txt)
           ls -lh dist
       - name: Publish release
