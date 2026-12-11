@@ -1,4 +1,4 @@
-name: Native C++ Build & Release
+name: Build và phát hành native C++
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Native C++20 Release
+    name: Build bản phát hành native C++20
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -41,5 +41,5 @@ jobs:
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest dist/ndta-linux-amd64 dist/SHA256SUMS.txt --clobber
           else
-            gh release create latest dist/* --title "Latest Native C++ Build" --notes "Native C++20 cloud agent (${commit})"
+            gh release create latest dist/* --title "Bản phát hành native C++ mới nhất" --notes "Agent cloud native C++20 (${commit})"
           fi

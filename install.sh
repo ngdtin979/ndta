@@ -5,11 +5,11 @@ INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 BASE_URL="https://github.com/${REPO}/releases/download/latest"
 
 if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
-  echo "This native release currently supports Linux x86_64 only." >&2
+  echo "Bản phát hành native hiện chỉ hỗ trợ Linux x86_64." >&2
   exit 1
 fi
 if [[ "${EUID}" -ne 0 && "${INSTALL_DIR}" == "/usr/local/bin" ]]; then
-  echo "Run as root: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash" >&2
+  echo "Chạy với quyền root: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash" >&2
   exit 1
 fi
 
@@ -17,7 +17,7 @@ ASSET="ndta-linux-amd64"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-echo "Downloading native C++ release from ${BASE_URL}..."
+echo "Đang tải bản phát hành native C++ từ ${BASE_URL}..."
 curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 (
@@ -27,5 +27,5 @@ curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/SHA256SUMS.t
 
 mkdir -p "${INSTALL_DIR}"
 install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/ndta"
-echo "Installed native C++ agent to ${INSTALL_DIR}/ndta"
+echo "Đã cài agent native C++ vào ${INSTALL_DIR}/ndta"
 "${INSTALL_DIR}/ndta" --version
