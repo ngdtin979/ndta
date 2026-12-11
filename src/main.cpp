@@ -11,6 +11,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <ctime>
+#include <cctype>
+#include <iomanip>
+#include <regex>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -78,11 +82,12 @@ static std::string readSecret(const std::string& prompt) {
 }
 
 static std::string shell(const std::string& command,const fs::path& cwd){std::string cmd="cd -- "+std::string("'")+cwd.string()+"' && "+command+" 2>&1";FILE* p=popen(cmd.c_str(),"r");if(!p)return "không thể khởi chạy tiến trình";std::array<char,8192>b{};std::string o;while(fgets(b.data(),b.size(),p))o+=b.data();int s=pclose(p);if(WIFEXITED(s))o="exit_code="+std::to_string(WEXITSTATUS(s))+"\n"+o;return o;}
-static std::string readFile(const fs::path& p){std::ifstream f(p);if(!f)return "lỗi: không thể đọc "+p.string();std::stringstream s;s<<f.rdbuf();return s.str();}
+static std::string rawFile(const fs::path& p){std::ifstream f(p);if(!f)return "";std::stringstream s;s<<f.rdbuf();return s.str();}
+static std::string readFile(const fs::path& p,size_t start=0,size_t end=0){std::ifstream f(p);if(!f)return "lỗi: không thể đọc "+p.string();std::string line,out;size_t n=0;while(std::getline(f,line)){++n;if(n>start&&(end==0||n<=end))out+=std::to_string(n)+": "+line+"\n";}return out;}
 static std::string listDir(const fs::path& p){std::stringstream s;std::error_code e;for(auto& x:fs::directory_iterator(p,e))s<<x.path().filename().string()<<(x.is_directory()?"/":"")<<'\n';if(e)return "lỗi: "+e.message();return s.str();}
 static std::string findFiles(const fs::path& p,const std::string& pat){std::stringstream s;std::error_code e;for(auto& x:fs::recursive_directory_iterator(p,e)){if(x.path().filename().string().find(pat)!=std::string::npos)s<<x.path().string()<<'\n';}return s.str();}
 static std::string executeTool(const std::string& name,const json& a,const fs::path& cwd){
-    if(name=="read_file")return readFile(a.value("path",""));
+    if(name=="read_file")return readFile(a.value("path",""),a.value("start_line",0),a.value("end_line",0));
     if(name=="list_dir")return listDir(a.value("path",cwd.string()));
     if(name=="find_files")return findFiles(a.value("path",cwd.string()),a.value("pattern",""));
     if(name=="run_command")return shell(a.value("command",""),cwd);
@@ -93,7 +98,8 @@ static std::string executeTool(const std::string& name,const json& a,const fs::p
     if(name=="delete_file"){std::error_code e;fs::remove(a.value("path",""),e);return e?"lỗi: "+e.message():"đã xóa";}
     if (name == "post_board") return "bảng: " + a.value("message", "");
     if (name == "read_board") return "bảng trao đổi không khả dụng trong ngữ cảnh worker";
-    if(name=="edit_file"){auto p=a.value("path","");auto old=readFile(p);auto target=a.value("target","");auto pos=old.find(target);if(pos==std::string::npos)return "lỗi: không tìm thấy đoạn cần thay";if(old.find(target,pos+target.size())!=std::string::npos)return "lỗi: đoạn cần thay không duy nhất";old.replace(pos,target.size(),a.value("replacement",""));std::ofstream f(p);f<<old;return "đã sửa: "+p;}
+    if(name=="edit_file"||name=="apply_patch"){auto p=a.value("path","");auto old=rawFile(p);auto target=a.value("old_string",a.value("target",""));auto replacement=a.value("new_string",a.value("replacement",""));auto pos=old.find(target);if(pos==std::string::npos)return "lỗi: không tìm thấy đoạn cần thay";if(old.find(target,pos+target.size())!=std::string::npos)return "lỗi: đoạn cần thay không duy nhất";old.replace(pos,target.size(),replacement);std::ofstream f(p);if(!f)return "lỗi: ghi tệp thất bại";f<<old;return "đã sửa: "+p;}
+    if(name=="grep_search"||name=="glob_files")return "lỗi: hãy dùng search_text hoặc find_files để tương thích phiên bản này";
     return "lỗi: công cụ không được hỗ trợ "+name;
 }
 
@@ -115,8 +121,22 @@ static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choi
 static void saveThread(const fs::path& p,const std::vector<Message>& h){fs::create_directories(p.parent_path());json j=h;std::ofstream f(p);f<<j.dump(2);}
 static void loadThread(const fs::path& p,std::vector<Message>& h){std::ifstream f(p);if(!f)return;try{json j;f>>j;h=j.get<std::vector<Message>>();}catch(...){} }
 
+static fs::path sessionRoot(){const char* home=std::getenv("HOME");return home?fs::path(home)/".ndta"/"sessions":fs::path(".ndta")/"sessions";}
+static std::string safeSessionId(std::string id){for(char& c:id)if(!(std::isalnum(static_cast<unsigned char>(c))||c=='-'||c=='_'))c='_';return id.empty()?"default":id;}
+static std::string projectInstructions(const fs::path& cwd){
+    std::string result;
+    for(const auto& name:{"NDTA.md","AGENTS.md"}){auto p=cwd/name;auto text=readFile(p);if(!text.starts_with("lỗi:")){result+="\n\n## "+std::string(name)+"\n"+text;}}
+    return result;
+}
+static void compactHistory(std::vector<Message>& h){
+    if(h.size()<8)return;
+    std::vector<Message> kept;kept.push_back({"system","Lịch sử trước đó đã được nén cục bộ. Tiếp tục dựa trên các kết quả gần nhất.","",json{}});
+    size_t start=h.size()>6?h.size()-6:0;kept.insert(kept.end(),h.begin()+static_cast<long>(start),h.end());h.swap(kept);
+}
+static std::string contextPercent(const std::vector<Message>& h){size_t chars=0;for(const auto& m:h)chars+=m.content.dump().size();return std::to_string(std::min<size_t>(99,chars/2000))+"%";}
+
 static std::vector<std::string> suggestions(std::string_view x){
-    static const std::vector<std::string> commands{"/swarm ","/swarm-dashboard","/diagnostics","/resume ","/exit","/quit"};
+    static const std::vector<std::string> commands{"/swarm ","/swarm-dashboard","/diagnostics","/resume ","/compact","/help","/exit","/quit"};
     std::vector<std::string> result;
     for(const auto& command:commands) if(command.starts_with(x)) result.push_back(command);
     return result;
@@ -195,14 +215,14 @@ int main(int argc,char**argv){
     if(geteuid()!=0){std::cerr<<"cần quyền root/sudo (euid="<<geteuid()<<")\n";return 1;}
     std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}
-    Client client(key);fs::path cwd=fs::current_path(), threadDir=cwd/".ndta"/"threads";std::string threadId=resume.empty()?"thread-native":resume;fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):fs::path(resume);std::vector<Message> history;loadThread(threadPath,history);banner();
+    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?"thread-native":safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);banner();
     auto turn=[&](const std::string& user){
-        history.push_back({"user",user,"",json{}});std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện.","",json{}},{"user",user,"",json{}}};auto planR=client.chat("claude-opus-5-5",planner,{},false);std::string plan=responseText(planR);std::cout<<ansi::magenta<<"\n[KẾ HOẠCH]\n"<<plan<<ansi::reset<<"\n";
-        std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn.","",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
+        history.push_back({"user",user,"",json{}});compactHistory(history);std::string instructions=projectInstructions(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}},{"user",user,"",json{}}};auto planR=client.chat("claude-opus-5-5",planner,{},false);std::string plan=responseText(planR);std::cout<<ansi::magenta<<"\n[KẾ HOẠCH]\n"<<plan<<ansi::reset<<"\n";
+        std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn."+instructions,"",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
         for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",exec,toolDefs(),false);if(r.contains("error")){std::cout<<ansi::red<<r.dump()<<ansi::reset<<'\n';break;}appendResponse(exec,r);auto m=r["choices"][0]["message"];auto calls=m.value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){auto out=responseText(r);std::cout<<ansi::blue<<"\n[KẾT QUẢ THỰC THI]\n"<<out<<ansi::reset<<'\n';history.push_back({"assistant",out,"",json{}});break;}for(auto& call:calls){auto fn=call["function"];auto name=fn.value("name","");json args;try{args=json::parse(fn.value("arguments","{}"));}catch(...){args=json::object();}std::cout<<ansi::yellow<<"  → [Công cụ: "<<name<<"]"<<ansi::reset<<'\n';auto result=executeTool(name,args,cwd);std::cout<<ansi::gray<<result.substr(0,1200)<<ansi::reset<<'\n';exec.push_back({"tool",result,call.value("id",""),json{}});}}
-        saveThread(threadPath,history);std::cout<<ansi::gray<<"[thread="<<threadId<<" tin nhắn="<<history.size()<<"]"<<ansi::reset<<'\n';
+        saveThread(threadPath,history);std::cout<<ansi::gray<<"[phiên="<<threadId<<" tin nhắn="<<history.size()<<" ngữ cảnh="<<contextPercent(history)<<"]"<<ansi::reset<<'\n';
     };
-    if(!prompt.empty())turn(prompt);else for(;;){auto line=editLine();if(!line){std::cout<<"Tạm biệt.\n";break;}if(line->empty())continue;if(*line=="/exit"||*line=="/quit")break;if(*line=="/diagnostics"){std::cout<<"uid="<<getuid()<<" euid="<<geteuid()<<" thư mục="<<cwd<<" git="<<shell("git status --short --branch",cwd)<<'\n';continue;}if(line->starts_with("/resume ")){threadId=line->substr(8);threadPath=threadDir/(threadId+".json");loadThread(threadPath,history);continue;}if(line->starts_with("/swarm ")){
+    if(!prompt.empty())turn(prompt);else for(;;){auto line=editLine();if(!line){std::cout<<"Tạm biệt.\n";break;}if(line->empty())continue;if(*line=="/exit"||*line=="/quit")break;if(*line=="/help"){std::cout<<"/resume <id> · /compact · /diagnostics · /swarm <mục tiêu> · /exit\n";continue;}if(*line=="/compact"){compactHistory(history);saveThread(threadPath,history);std::cout<<"Đã nén lịch sử phiên.\n";continue;}if(*line=="/diagnostics"){std::cout<<"uid="<<getuid()<<" euid="<<geteuid()<<" thư mục="<<cwd<<" git="<<shell("git status --short --branch",cwd)<<'\n';continue;}if(line->starts_with("/resume ")){threadId=line->substr(8);threadPath=threadDir/(threadId+".json");loadThread(threadPath,history);continue;}if(line->starts_with("/swarm ")){
         std::string goal=line->substr(7); std::vector<Message> coordinator={{"system","Chỉ trả về JSON: {tasks:[{id,title,prompt,depends_on:[]}]}. Chia thành các tác vụ độc lập để chạy song song và thêm tác vụ tích hợp cuối nếu cần.","",json{}},{"user",goal,"",json{}}}; auto plan=client.chat("claude-opus-5-5",coordinator,{},false); std::string raw=responseText(plan); std::vector<native_swarm::Task> tasks; try{auto a=raw.find('{'),b=raw.rfind('}');auto j=json::parse(raw.substr(a,b-a+1));for(auto&i:j.at("tasks")){native_swarm::Task t;t.id=i.value("id","task-"+std::to_string(tasks.size()+1));t.title=i.value("title",t.id);t.prompt=i.value("prompt",t.title);t.depends_on=i.value("depends_on",std::vector<std::string>{});tasks.push_back(std::move(t));}}catch(const std::exception&e){std::cout<<ansi::red<<"lỗi JSON của bộ điều phối: "<<e.what()<<ansi::reset<<'\n';continue;} native_swarm::Engine swarm(cwd);if(!swarm.create(goal,std::move(tasks))){std::cout<<ansi::red<<"đồ thị tác vụ không hợp lệ\n"<<ansi::reset;continue;}swarm.setWorker([&](native_swarm::Task&t,native_swarm::Worker&w,native_swarm::RunState&){w.current_tool="executor";std::vector<Message> m={{"system","Thực hiện tác vụ được giao với toàn quyền và chế độ tự động hoàn toàn. Kiểm tra kết quả và tóm tắt.","",json{}},{"user",t.prompt,"",json{}}};for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",m,toolDefs(),false);if(r.contains("error"))throw std::runtime_error(r.dump());appendResponse(m,r);auto calls=r["choices"][0]["message"].value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){t.summary=responseText(r);break;}for(auto&c:calls){auto f=c["function"];auto n=f.value("name","");json a;try{a=json::parse(f.value("arguments","{}"));}catch(...){a=json::object();}std::cout<<ansi::yellow<<"  ["<<w.id<<"] "<<n<<ansi::reset<<'\n';auto out=executeTool(n,a,cwd);std::cout<<ansi::gray<<out.substr(0,900)<<ansi::reset<<'\n';m.push_back({"tool",out,c.value("id",""),json{}});}}});std::cout<<ansi::magenta<<"[ĐIỀU PHỐI BẦY] "<<swarm.state().tasks.size()<<" tác vụ\n"<<ansi::reset;swarm.run();for(auto&[id,t]:swarm.state().tasks)std::cout<<id<<" "<<statusVietnamese(t.status)<<" "<<t.summary<<'\n';std::cout<<ansi::gray<<"trạng thái="<<swarm.statePath()<<ansi::reset<<'\n';continue;}turn(*line);}
     curl_global_cleanup();return 0;
 }
