@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
@@ -114,13 +115,64 @@ static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choi
 static void saveThread(const fs::path& p,const std::vector<Message>& h){fs::create_directories(p.parent_path());json j=h;std::ofstream f(p);f<<j.dump(2);}
 static void loadThread(const fs::path& p,std::vector<Message>& h){std::ifstream f(p);if(!f)return;try{json j;f>>j;h=j.get<std::vector<Message>>();}catch(...){} }
 
-static std::vector<std::string> suggestions(std::string_view x){static const std::vector<std::string> c{"/swarm ","/swarm-dashboard","/diagnostics","/resume ","/exit","/quit"};std::vector<std::string>r;for(auto&s:c)if(s.starts_with(x))r.push_back(s);return r;}
-static std::optional<std::string> editLine(){if(!isatty(STDIN_FILENO)){std::string x;if(!std::getline(std::cin,x))return{};return x;}RawTerminal raw;if(!raw.enable())return{};std::string x;size_t cur=0;std::cout<<"ngdtin979agent › "<<std::flush;for(;;){char c;if(read(STDIN_FILENO,&c,1)!=1)return{};if(c==4){std::cout<<"\n";return{};}if(c=='\n'||c=='\r'){std::cout<<"\n";return x;}if(c==127||c==8){if(cur){x.erase(cur-1,1);--cur;}}else if(c=='\t'&&x[0]=='/'){auto s=suggestions(x);if(s.size()==1){x=s[0];cur=x.size();}}else if(c==27){char q[2];if(read(STDIN_FILENO,q,2)==2&&q[0]=='['){if(q[1]=='D'&&cur)--cur;if(q[1]=='C'&&cur<x.size())++cur;}}else if((unsigned char)c>=32){x.insert(cur,1,c);++cur;}std::cout<<"\r\033[Kngdtin979agent › "<<ansi::green<<x<<ansi::reset;if(cur<x.size())std::cout<<"\033["<<x.size()-cur<<'D';std::cout<<std::flush;}}
+static std::vector<std::string> suggestions(std::string_view x){
+    static const std::vector<std::string> commands{"/swarm ","/swarm-dashboard","/diagnostics","/resume ","/exit","/quit"};
+    std::vector<std::string> result;
+    for(const auto& command:commands) if(command.starts_with(x)) result.push_back(command);
+    return result;
+}
+
+static std::string fitLine(const std::string& value, size_t width){
+    if(value.size()<=width) return value;
+    if(width<4) return value.substr(0,width);
+    return value.substr(0,width-3)+"...";
+}
+
+static void drawEditor(const std::string& line, size_t cursor){
+    winsize ws{}; ioctl(STDOUT_FILENO,TIOCGWINSZ,&ws);
+    size_t width=ws.ws_col?ws.ws_col:80, height=ws.ws_row?ws.ws_row:24;
+    std::cout<<"\033[2J\033[H";
+    std::cout<<ansi::cyan<<ansi::bold<<" ngdtin979agent NATIVE C++20  |  CLOUD FULL-AUTO  |  Ctrl+D exit "<<ansi::reset<<"\n";
+    std::cout<<ansi::gray<<" planner: claude-opus-5-5  executor: claude-sonnet-5-5"<<ansi::reset<<"\n";
+    std::cout<<ansi::gray<<" /swarm  /swarm-dashboard  /diagnostics  /resume  /exit"<<ansi::reset<<"\n";
+    size_t used=4;
+    while(used+4<height){std::cout<<"\n";++used;}
+    auto values=suggestions(line);
+    std::cout<<ansi::blue<<"╭─ prompt ─────────────────────────────────────────────────────╮"<<ansi::reset<<"\n";
+    if(!line.empty()&&line.front()=='/'){
+        std::cout<<ansi::gray<<" suggestions: ";
+        if(values.empty()) std::cout<<"(no matching command)";
+        for(size_t i=0;i<values.size();++i){if(i)std::cout<<"  ";std::cout<<ansi::yellow<<values[i]<<ansi::gray;}
+        std::cout<<ansi::reset<<"\n";
+    }
+    std::cout<<"> "<<ansi::green<<fitLine(line,width>3?width-2:width)<<ansi::reset;
+    size_t visible=std::min(cursor,width>3?width-2:width);
+    if(visible<line.size())std::cout<<"\033["<<(line.size()-visible)<<"D";
+    std::cout<<std::flush;
+}
+
+static std::optional<std::string> editLine(){
+    if(!isatty(STDIN_FILENO)){std::string x;if(!std::getline(std::cin,x))return{};return x;}
+    RawTerminal raw;if(!raw.enable())return{};
+    std::cout<<"\033[?1049h\033[?25l"<<std::flush;
+    std::string x;size_t cur=0;drawEditor(x,cur);
+    for(;;){
+        char c;if(read(STDIN_FILENO,&c,1)!=1){std::cout<<"\033[?25h\033[?1049l"<<std::flush;return{};}
+        if(c==4){std::cout<<"\033[?25h\033[?1049l\n"<<std::flush;return{};}
+        if(c=='\n'||c=='\r'){std::cout<<"\033[?25h\033[?1049l\n"<<std::flush;return x;}
+        if(c==127||c==8){if(cur){x.erase(cur-1,1);--cur;}}
+        else if(c=='\t'&&!x.empty()&&x.front()=='/'){auto v=suggestions(x);if(v.size()==1){x=v.front();cur=x.size();}}
+        else if(c==27){char q[2]{};if(read(STDIN_FILENO,q,2)==2&&q[0]=='['){if(q[1]=='D'&&cur)--cur;if(q[1]=='C'&&cur<x.size())++cur;}}
+        else if(static_cast<unsigned char>(c)>=32){x.insert(cur,1,c);++cur;}
+        drawEditor(x,cur);
+    }
+}
 
 static void banner(){std::cout<<ansi::cyan<<ansi::bold<<"╭────────────────────────────────────────────────────────────╮\n│ ngdtin979agent-cpp       PRIVILEGED CLOUD FULL-AUTO       │\n├────────────────────────────────────────────────────────────┤\n"<<ansi::reset<<"│ planner  claude-opus-5-5                                  │\n│ executor claude-sonnet-5-5                                │\n│ /swarm /swarm-dashboard /diagnostics /resume /exit Ctrl+D  │\n"<<ansi::cyan<<"╰────────────────────────────────────────────────────────────╯"<<ansi::reset<<"\n";}
 
 int main(int argc,char**argv){
     if(argc>1&&std::string_view(argv[1])=="--version"){std::cout<<"ngdtin979agent "<<NGDTIN979_VERSION<<" (native C++20)\n";return 0;}
+    if(argc>1&&(std::string_view(argv[1])=="--help"||std::string_view(argv[1])=="-h")){std::cout<<"Usage: sudo ngdtin979agent --dangerously-skip-permissions [-p prompt] [--resume thread]\nCommands: /swarm /swarm-dashboard /diagnostics /resume /exit; Ctrl+D exits.\n";return 0;}
     if(geteuid()!=0){std::cerr<<"root/sudo required (euid="<<geteuid()<<")\n";return 1;}
     bool autoMode=false;std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions")autoMode=true;else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     if(!autoMode){std::cerr<<"--dangerously-skip-permissions is required\n";return 2;}
