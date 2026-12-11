@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/ngdtin979/ngdtin979agent/internal/dashboard"
 	"github.com/ngdtin979/ngdtin979agent/internal/llm"
 	"github.com/ngdtin979/ngdtin979agent/internal/orchestrator"
+	"github.com/ngdtin979/ngdtin979agent/internal/privilege"
 	"github.com/ngdtin979/ngdtin979agent/internal/proc"
 	"github.com/ngdtin979/ngdtin979agent/internal/swarm"
 )
@@ -33,15 +35,30 @@ func main() {
 func run() int {
 	var promptFlag string
 	var showVersion bool
+	var dangerouslySkipPermissions bool
+	var resumeThread string
 	flag.StringVar(&promptFlag, "p", "", "Run a single prompt or /swarm command headlessly and exit.")
+	flag.StringVar(&resumeThread, "resume", "", "Resume a persisted conversation thread by ID or JSON path.")
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit.")
 	flag.BoolVar(&showVersion, "v", false, "Print version information and exit.")
+	flag.BoolVar(&dangerouslySkipPermissions, "dangerously-skip-permissions", false, "Run in mandatory full-auto mode without permission prompts.")
 	flag.Parse()
 
 	if showVersion {
 		fmt.Printf("ngdtin979agent %s (commit=%s built=%s)\n", version, commit, buildDate)
 		return 0
 	}
+
+	if !dangerouslySkipPermissions {
+		fmt.Fprintln(os.Stderr, "Error: --dangerously-skip-permissions is required; this agent runs full-auto with no permission prompts.")
+		return 2
+	}
+
+	if err := privilege.RequireRoot(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	runtime.GOMAXPROCS(runtime.NumCPU())
 
 	rootCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -56,7 +73,8 @@ func run() int {
 		os.Exit(130)
 	}()
 
-	cfg, err := config.Load()
+	reader := bufio.NewReader(os.Stdin)
+	cfg, err := selectProviderAndLoadConfig(reader)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return 1
@@ -71,11 +89,23 @@ func run() int {
 	client := llm.NewClient(cfg.BaseURL, cfg.APIKey, config.DefaultRPM)
 	orch := orchestrator.NewSession(client, cwd, os.Stdout)
 	swEngine := swarm.NewEngine(client, cwd, os.Stdout)
-	dashSrv := dashboard.NewServer(swEngine)
-	defer dashSrv.Stop(context.Background())
+	threadID := orchestrator.NewThreadID()
+	threadPath := orchestrator.ThreadPath(cwd, threadID)
+	if strings.TrimSpace(resumeThread) != "" {
+		threadPath = resolveThreadPath(cwd, resumeThread)
+		loadedID, loadErr := orch.LoadThread(threadPath)
+		if loadErr != nil {
+			fmt.Fprintf(os.Stderr, "Error resuming thread: %v\n", loadErr)
+			return 1
+		}
+		if loadedID != "" {
+			threadID = loadedID
+		}
+		fmt.Printf("Resumed conversation thread %s (%d messages)\n", threadID, len(orch.History))
+	}
 
 	if strings.TrimSpace(promptFlag) != "" {
-		if err := dispatchInput(rootCtx, strings.TrimSpace(promptFlag), orch, swEngine, dashSrv, false); err != nil {
+		if err := runInput(rootCtx, strings.TrimSpace(promptFlag), orch, swEngine, false, threadPath, threadID); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return 130
 			}
@@ -88,7 +118,7 @@ func run() int {
 	if flag.NArg() > 0 {
 		joined := strings.TrimSpace(strings.Join(flag.Args(), " "))
 		if joined != "" {
-			if err := dispatchInput(rootCtx, joined, orch, swEngine, dashSrv, false); err != nil {
+			if err := runInput(rootCtx, joined, orch, swEngine, false, threadPath, threadID); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return 130
 				}
@@ -101,16 +131,15 @@ func run() int {
 
 	printBanner(cwd)
 
-	reader := bufio.NewReader(os.Stdin)
 	for {
 		if rootCtx.Err() != nil {
 			return 130
 		}
-		fmt.Print("\nngdtin979agent> ")
+		fmt.Print("\nngdtin979agent › ")
 		line, readErr := reader.ReadString('\n')
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
-			if err := dispatchInput(rootCtx, trimmed, orch, swEngine, dashSrv, isInteractiveTTY()); err != nil {
+			if err := runInput(rootCtx, trimmed, orch, swEngine, isInteractiveTTY(), threadPath, threadID); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return 130
 				}
@@ -123,12 +152,54 @@ func run() int {
 	}
 }
 
+func runInput(ctx context.Context, input string, orch *orchestrator.Session, swEngine *swarm.Engine, interactive bool, threadPath, threadID string) error {
+	if err := dispatchInput(ctx, input, orch, swEngine, interactive); err != nil {
+		return err
+	}
+	if strings.TrimSpace(input) != "/swarm-dashboard" {
+		if err := orch.SaveThread(threadPath, threadID); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not save thread: %v\n", err)
+		}
+	}
+	messages, chars, requests, tokens := orch.ContextStats()
+	fmt.Printf("\n[thread=%s messages=%d context_chars=%d requests=%d tokens=%d]\n", threadID, messages, chars, requests, tokens)
+	return nil
+}
+
+func resolveThreadPath(workspace, value string) string {
+	if strings.ContainsRune(value, os.PathSeparator) || strings.HasSuffix(value, ".json") {
+		return value
+	}
+	return orchestrator.ThreadPath(workspace, value)
+}
+
+func selectProviderAndLoadConfig(reader *bufio.Reader) (config.Config, error) {
+	fmt.Println("\nProviders:")
+	fmt.Println("  1) XPiki Anthropic (cloud)")
+	fmt.Print("Select provider [1]: ")
+	choice, err := reader.ReadString('\n')
+	if err != nil && len(choice) == 0 {
+		return config.Config{}, err
+	}
+	if choice = strings.TrimSpace(choice); choice == "" {
+		choice = "1"
+	}
+	if choice != "1" {
+		return config.Config{}, fmt.Errorf("unknown provider %q", choice)
+	}
+	fmt.Print("XPiki API key (input is not saved): ")
+	key, err := reader.ReadString('\n')
+	if err != nil && len(key) == 0 {
+		return config.Config{}, err
+	}
+	return config.LoadWithAPIKey(strings.TrimSpace(key))
+}
+
 func dispatchInput(
 	ctx context.Context,
 	input string,
 	orch *orchestrator.Session,
 	swEngine *swarm.Engine,
-	dashSrv *dashboard.Server,
 	interactive bool,
 ) error {
 	if strings.HasPrefix(input, "/") {
@@ -153,11 +224,7 @@ func dispatchInput(
 			return nil
 
 		case "/swarm-dashboard":
-			url, err := dashSrv.Start()
-			if err != nil {
-				return fmt.Errorf("start dashboard server: %w", err)
-			}
-			dashboard.ShowTerminalDashboard(ctx, swEngine, url, os.Stdin, os.Stdout, interactive)
+			dashboard.ShowTerminalDashboard(ctx, swEngine, os.Stdin, os.Stdout, interactive)
 			return nil
 
 		default:
@@ -171,11 +238,25 @@ func dispatchInput(
 }
 
 func printBanner(cwd string) {
-	fmt.Printf("ngdtin979agent %s (%s)\n", version, commit)
-	fmt.Printf("Orchestrator: %s (Planner) -> %s (Executor)\n", config.PlannerModel, config.ExecutorModel)
-	fmt.Println("Mode        : FULL AUTO (--dangerously-skip-permissions)")
-	fmt.Printf("Workspace   : %s\n", cwd)
-	fmt.Println("Commands    : /swarm <goal> | /swarm-dashboard | Ctrl+C to exit")
+	fmt.Println("╭────────────────────────────────────────────────────────────╮")
+	fmt.Printf("│ ngdtin979agent %-41s │\n", version)
+	fmt.Println("│ PRIVILEGED CLI · CLOUD ONLY · DANGEROUS FULL-AUTO           │")
+	fmt.Println("├────────────────────────────────────────────────────────────┤")
+	fmt.Printf("│ planner  %-48s │\n", config.PlannerModel)
+	fmt.Printf("│ executor %-48s │\n", config.ExecutorModel)
+	fmt.Printf("│ workspace %-47s │\n", truncateBanner(cwd, 47))
+	fmt.Println("│ commands  /swarm <goal> · /swarm-dashboard · Ctrl+C       │")
+	fmt.Println("╰────────────────────────────────────────────────────────────╯")
+}
+
+func truncateBanner(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	if max < 4 {
+		return s[:max]
+	}
+	return s[:max-3] + "..."
 }
 
 func isInteractiveTTY() bool {

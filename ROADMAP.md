@@ -1,11 +1,11 @@
 # ngdtin979agent Roadmap
 
-## v1.0 — Core Orchestrator, Parallel Swarm & Mission Control (Current)
+## v1.0 — Core Orchestrator, Parallel Swarm & Terminal HUD (Current)
 - Zero-dependency static Go binary cross-compiled in the cloud (`linux-arm64`, `linux-amd64`, `darwin-arm64`, `windows-amd64`).
 - Fixed dual-model Orchestrator (`claude-opus-5-5` Planner <-> `claude-sonnet-5-5` Executor) with workspace auto-discovery, context compaction, and automatic replanning.
 - Full-auto workspace toolbelt (`read_file`, `list_dir`, `find_files`, `search_text`, `git_status`, `git_diff`, `web_fetch`, atomic `write_file`/`edit_file`/`delete_file`, `run_command` with process-group tracking).
 - Parallel DAG Swarm Engine (`/swarm`) with shared persistent JSONL message board, per-path mutex locking, transient failure retries, and automated Verifier gate + fix loop.
-- Live ANSI Terminal HUD + embedded localhost Web Dashboard (`/swarm-dashboard`).
+- Live ANSI Terminal HUD (`/swarm-dashboard`); the runtime is CLI-only with no embedded web dashboard.
 - Termux & proot-resilient DNS/TLS transport + shared 18 RPM rate limiter.
 
 ## v1.5 — Worktree Isolation, Semantic Index & Repo Intelligence

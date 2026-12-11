@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -13,25 +12,25 @@ import (
 	"github.com/ngdtin979/ngdtin979agent/internal/swarm"
 )
 
-// ShowTerminalDashboard renders the live ANSI Swarm Mission Control HUD and web URL.
+// ShowTerminalDashboard renders the live ANSI Swarm HUD.
 func ShowTerminalDashboard(
 	ctx context.Context,
 	engine *swarm.Engine,
-	webURL string,
 	in io.Reader,
 	out io.Writer,
 	interactive bool,
 ) {
 	if out == nil {
-		out = os.Stdout
+		out = io.Discard
 	}
+	// Headless mode renders once; interactive mode refreshes until Enter.
 	render := func() {
 		snap, err := engine.CurrentSnapshot()
 		if err != nil {
-			fmt.Fprintf(out, "\n=== SWARM DASHBOARD ===\nWeb UI: %s\nNo swarm runs recorded in %s yet.\nRun: /swarm <goal>\n", webURL, engine.Workspace)
+			fmt.Fprintf(out, "\n=== SWARM HUD ===\nNo swarm runs recorded in %s yet.\nRun: /swarm <goal>\n", engine.Workspace)
 			return
 		}
-		printHUD(out, snap, webURL)
+		printHUD(out, snap)
 	}
 
 	if !interactive {
@@ -84,7 +83,7 @@ func ShowTerminalDashboard(
 	}
 }
 
-func printHUD(out io.Writer, st swarm.RunState, webURL string) {
+func printHUD(out io.Writer, st swarm.RunState) {
 	done := 0
 	for _, t := range st.Tasks {
 		if t.Status == swarm.TaskDone {
@@ -93,8 +92,7 @@ func printHUD(out io.Writer, st swarm.RunState, webURL string) {
 	}
 	bar := progressBar(done, len(st.Tasks), 24)
 
-	fmt.Fprintln(out, "==================== SWARM DASHBOARD ====================")
-	fmt.Fprintf(out, "Web UI  : %s\n", webURL)
+	fmt.Fprintln(out, "======================= SWARM HUD =======================")
 	fmt.Fprintf(out, "Run ID  : %s | Status: %s\n", st.RunID, strings.ToUpper(string(st.Status)))
 	fmt.Fprintf(out, "Goal    : %s\n", st.Goal)
 	fmt.Fprintf(out, "Progress: %s %d/%d tasks | Tokens: %d (%d req)\n", bar, done, len(st.Tasks), st.TotalTokens, st.Requests)

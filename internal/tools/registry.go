@@ -102,7 +102,8 @@ func (c *ChangeTracker) List() []string {
 	return out
 }
 
-// Env carries execution context for tool calls (always full-auto / skip permissions).
+// Env carries execution context for full-auto tool calls. Paths are intentionally
+// unrestricted after the mandatory --dangerously-skip-permissions acknowledgement.
 type Env struct {
 	Workspace  string
 	Locker     *PathLocker
@@ -131,8 +132,8 @@ func fnDef(name, desc string, props map[string]any, required ...string) llm.Tool
 
 func readOnlyDefs() []llm.ToolDef {
 	return []llm.ToolDef{
-		fnDef("read_file", "Read a file with line numbers (capped at 24 KB).", map[string]any{
-			"path":       map[string]any{"type": "string", "description": "File path (relative to workspace or absolute)."},
+		fnDef("read_file", "Read a file with line numbers.", map[string]any{
+			"path":       map[string]any{"type": "string", "description": "File path (relative to launch directory or absolute; unrestricted in full-auto mode)."},
 			"start_line": map[string]any{"type": "integer", "description": "1-based start line (default 1)."},
 			"end_line":   map[string]any{"type": "integer", "description": "1-based end line (default start+249)."},
 		}, "path"),
@@ -150,11 +151,11 @@ func readOnlyDefs() []llm.ToolDef {
 		fnDef("git_status", "Show git branch and working tree status.", map[string]any{
 			"path": map[string]any{"type": "string", "description": "Optional path filter."},
 		}),
-		fnDef("git_diff", "Show git diff of workspace changes (capped at 24 KB).", map[string]any{
+		fnDef("git_diff", "Show git diff of workspace changes.", map[string]any{
 			"path":   map[string]any{"type": "string", "description": "Optional path filter."},
 			"staged": map[string]any{"type": "boolean", "description": "Show staged diff if true."},
 		}),
-		fnDef("web_fetch", "Fetch text content from an HTTP/HTTPS URL (capped at 32 KB).", map[string]any{
+		fnDef("web_fetch", "Fetch text content from an HTTP/HTTPS URL.", map[string]any{
 			"url": map[string]any{"type": "string", "description": "HTTP or HTTPS URL to fetch."},
 		}, "url"),
 	}
@@ -174,9 +175,9 @@ func writeExecDefs() []llm.ToolDef {
 		fnDef("delete_file", "Delete a file from disk.", map[string]any{
 			"path": map[string]any{"type": "string", "description": "File path to remove."},
 		}, "path"),
-		fnDef("run_command", "Execute a shell command in the workspace directory (full auto, default 90s timeout).", map[string]any{
+		fnDef("run_command", "Execute a shell command in the workspace directory in full-auto mode.", map[string]any{
 			"command": map[string]any{"type": "string", "description": "Shell command to run."},
-			"timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (default 90)."},
+			"timeout": map[string]any{"type": "integer", "description": "Optional timeout in seconds; zero means no tool timeout."},
 		}, "command"),
 	}
 }
@@ -210,9 +211,9 @@ func DefsForRole(role Role) []llm.ToolDef {
 		)
 	case RoleSwarmCoordinator:
 		return append(readOnlyDefs(),
-			fnDef("spawn_swarm", "Decompose the goal into a parallel task DAG (up to 6 tasks) for claude-sonnet-5-5 workers.", map[string]any{
+			fnDef("spawn_swarm", "Decompose the goal into an unrestricted parallel task DAG for claude-sonnet-5-5 workers.", map[string]any{
 				"goal":       map[string]any{"type": "string", "description": "High-level swarm mission goal."},
-				"tasks_json": map[string]any{"type": "string", "description": "JSON array of 1..6 task objects: [{\"id\":\"t1\",\"worker\":\"w1\",\"title\":\"...\",\"owned_paths\":[\"file.txt\"],\"depends_on\":[],\"instructions\":\"...\"}]"},
+				"tasks_json": map[string]any{"type": "string", "description": "JSON array of task objects"},
 			}, "goal", "tasks_json"),
 		)
 	case RoleSwarmWorker:
@@ -228,7 +229,7 @@ func DefsForRole(role Role) []llm.ToolDef {
 		defs := append(readOnlyDefs(),
 			fnDef("run_command", "Run read-only verification/test commands (e.g., go test, npm test, cat).", map[string]any{
 				"command": map[string]any{"type": "string", "description": "Verification command to execute."},
-				"timeout": map[string]any{"type": "integer", "description": "Timeout in seconds (default 90)."},
+				"timeout": map[string]any{"type": "integer", "description": "Optional timeout in seconds; zero means no tool timeout."},
 			}, "command"),
 		)
 		defs = append(defs, boardDefs()...)

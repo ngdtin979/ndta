@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// DefaultBudgetChars caps approximate conversation character volume (~45k tokens).
+	// DefaultBudgetChars triggers automatic compaction of the request copy while the full thread remains persisted.
 	DefaultBudgetChars = 180000
-	maxOldToolChars    = 800
+	maxOldToolChars    = 2000
 )
 
 // EstimateChars approximates total payload size across messages.
@@ -30,7 +30,7 @@ func EstimateChars(msgs []llm.Message) int {
 // preserving system messages and the most recent tail turns intact.
 func Compact(msgs []llm.Message, budgetChars int) []llm.Message {
 	if budgetChars <= 0 {
-		budgetChars = DefaultBudgetChars
+		return msgs
 	}
 	if EstimateChars(msgs) <= budgetChars || len(msgs) <= 4 {
 		return msgs
@@ -39,7 +39,7 @@ func Compact(msgs []llm.Message, budgetChars int) []llm.Message {
 	out := make([]llm.Message, len(msgs))
 	copy(out, msgs)
 
-	// Pass 1: truncate oversized tool outputs outside the last 4 messages.
+	// Pass 1: truncate oversized old tool outputs outside the last 4 messages.
 	tailStart := len(out) - 4
 	for i := 0; i < tailStart; i++ {
 		if out[i].Role == "tool" {

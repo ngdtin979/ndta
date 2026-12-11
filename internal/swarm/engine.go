@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -17,13 +18,14 @@ import (
 	"github.com/ngdtin979/ngdtin979agent/internal/tools"
 )
 
-const (
-	maxSwarmTasks      = 6
-	maxWorkerParallel  = 3
-	maxCoordinatorStep = 10
-	maxWorkerSteps     = 18
-	maxVerifierSteps   = 12
-)
+// Execution is intentionally unbounded after the mandatory dangerous full-auto acknowledgement.
+func maxWorkerParallel() int {
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	return workers
+}
 
 const coordinatorPrompt = `You are the Swarm Coordinator (claude-opus-5-5) in ngdtin979agent.
 Workspace: %s
@@ -262,7 +264,7 @@ func (e *Engine) runCoordinator(
 		{Role: "user", Content: goal},
 	}
 
-	for step := 0; step < maxCoordinatorStep; step++ {
+	for {
 		resp, usedModel, err := e.Client.ChatWithFallback(
 			ctx,
 			config.PlannerModel,
@@ -271,7 +273,7 @@ func (e *Engine) runCoordinator(
 				Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
 				Tools:       defs,
 				Temperature: 0.2,
-				MaxTokens:   4096,
+				MaxTokens:   0,
 			},
 			func(fErr error) {
 				e.logf("  [Fallback: %s unavailable (%v) -> using %s]\n", config.PlannerModel, fErr, config.ExecutorModel)
@@ -320,12 +322,11 @@ func (e *Engine) runCoordinator(
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: res})
 		}
 	}
-	return "", nil, "", errors.New("coordinator exceeded max steps without spawning swarm")
 }
 
 func (e *Engine) runDAG(ctx context.Context, store *Store, tracker *tools.ChangeTracker) error {
-	sem := make(chan struct{}, maxWorkerParallel)
-	doneCh := make(chan string, maxSwarmTasks)
+	sem := make(chan struct{}, maxWorkerParallel())
+	doneCh := make(chan string)
 
 	for {
 		if ctx.Err() != nil {
@@ -426,7 +427,7 @@ func (e *Engine) executeTaskWithRetry(
 	task TaskState,
 ) error {
 	var err error
-	for attempt := 0; attempt < 2; attempt++ {
+	for {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 			break
@@ -499,13 +500,13 @@ func (e *Engine) executeSingleTask(
 	})
 	e.logf("  [Worker %s] Started %s: %s\n", task.Worker, task.ID, task.Title)
 
-	for step := 0; step < maxWorkerSteps; step++ {
+	for {
 		resp, err := e.Client.Chat(ctx, llm.ChatRequest{
 			Model:       config.ExecutorModel,
 			Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
 			Tools:       defs,
 			Temperature: 0.2,
-			MaxTokens:   4096,
+			MaxTokens:   0,
 		})
 		if err != nil {
 			return err
@@ -550,9 +551,6 @@ func (e *Engine) executeSingleTask(
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: res})
 		}
 	}
-
-	completeTask(store, tracker, task, "Completed max worker steps", nil)
-	return nil
 }
 
 func completeTask(
@@ -612,7 +610,7 @@ func (e *Engine) runVerifier(
 		{Role: "user", Content: report.String()},
 	}
 
-	for step := 0; step < maxVerifierSteps; step++ {
+	for {
 		resp, usedModel, err := e.Client.ChatWithFallback(
 			ctx,
 			config.PlannerModel,
@@ -621,7 +619,7 @@ func (e *Engine) runVerifier(
 				Messages:    contextmgr.Compact(msgs, contextmgr.DefaultBudgetChars),
 				Tools:       defs,
 				Temperature: 0.1,
-				MaxTokens:   4096,
+				MaxTokens:   0,
 			},
 			func(fErr error) {
 				e.logf("  [Fallback: %s verifier unavailable (%v) -> using %s]\n", config.PlannerModel, fErr, config.ExecutorModel)
@@ -675,7 +673,6 @@ func (e *Engine) runVerifier(
 			msgs = append(msgs, llm.Message{Role: "tool", ToolCallID: tc.ID, Content: res})
 		}
 	}
-	return false, "verifier exceeded maximum steps without an explicit decision", nil
 }
 
 func recordUsage(store *Store, worker string, usage *llm.Usage) {
@@ -754,9 +751,6 @@ type rawTaskDef struct {
 func buildTaskStates(rawTasks []rawTaskDef) []TaskState {
 	var tasks []TaskState
 	for i, t := range rawTasks {
-		if i >= maxSwarmTasks {
-			break
-		}
 		id := strings.TrimSpace(t.ID)
 		if id == "" {
 			id = fmt.Sprintf("t%d", i+1)

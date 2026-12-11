@@ -16,15 +16,12 @@ const (
 	// Planner handles architecture and verification; Executor handles implementation.
 	PlannerModel  = "claude-opus-5-5"
 	ExecutorModel = "claude-sonnet-5-5"
-	// DefaultRPM stays safely below the XPiki 20 RPM rate limit.
-	DefaultRPM = 18
+	// Non-positive RPM disables client-side rate limiting; XPiki remains the upstream authority.
+	DefaultRPM = 0
 )
 
-// Compile-time embedded defaults injected via -ldflags during cloud builds.
-var (
-	EmbeddedBaseURL = DefaultBaseURL
-	EmbeddedAPIKey  = ""
-)
+// Compile-time embedded endpoint default. Credentials are never embedded.
+var EmbeddedBaseURL = DefaultBaseURL
 
 // Config holds resolved runtime credentials and endpoint configuration.
 type Config struct {
@@ -52,6 +49,24 @@ func CandidatePaths() []string {
 	return paths
 }
 
+// LoadWithAPIKey loads normal endpoint settings and uses the supplied ephemeral credential.
+func LoadWithAPIKey(apiKey string) (Config, error) {
+	cfg, err := Load()
+	if err != nil {
+		// A runtime key is sufficient even when no config file contains credentials.
+		if strings.TrimSpace(apiKey) == "" {
+			return Config{}, err
+		}
+		cfg = Config{BaseURL: strings.TrimRight(EmbeddedBaseURL, "/")}
+	}
+	if strings.TrimSpace(apiKey) == "" {
+		return Config{}, fmt.Errorf("XPiki API key cannot be empty")
+	}
+	cfg.APIKey = strings.TrimSpace(apiKey)
+	cfg.SourcePath = "runtime input (not persisted)"
+	return cfg, nil
+}
+
 // Load resolves configuration from compile-time defaults, optional config file, and env overrides.
 func Load() (Config, error) {
 	base := strings.TrimSpace(EmbeddedBaseURL)
@@ -60,7 +75,7 @@ func Load() (Config, error) {
 	}
 	cfg := Config{
 		BaseURL: base,
-		APIKey:  strings.TrimSpace(EmbeddedAPIKey),
+		APIKey:  "",
 	}
 	if cfg.APIKey != "" {
 		cfg.SourcePath = "embedded"
@@ -75,8 +90,14 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("read config %s: %w", candidate, err)
 		}
 		var disk struct {
-			BaseURL string `json:"base_url"`
-			APIKey  string `json:"api_key"`
+			BaseURL  string `json:"base_url"`
+			APIKey   string `json:"api_key"`
+			Provider map[string]struct {
+				Options struct {
+					BaseURL string `json:"baseURL"`
+					APIKey  string `json:"apiKey"`
+				} `json:"options"`
+			} `json:"provider"`
 		}
 		if err := json.Unmarshal(raw, &disk); err != nil {
 			return Config{}, fmt.Errorf("parse config %s: %w", candidate, err)
@@ -86,6 +107,14 @@ func Load() (Config, error) {
 		}
 		if strings.TrimSpace(disk.APIKey) != "" {
 			cfg.APIKey = strings.TrimSpace(disk.APIKey)
+		}
+		if xpiki, ok := disk.Provider["xpiki"]; ok {
+			if strings.TrimSpace(xpiki.Options.BaseURL) != "" {
+				cfg.BaseURL = strings.TrimSpace(xpiki.Options.BaseURL)
+			}
+			if strings.TrimSpace(xpiki.Options.APIKey) != "" {
+				cfg.APIKey = strings.TrimSpace(xpiki.Options.APIKey)
+			}
 		}
 		cfg.SourcePath = candidate
 		break
@@ -120,7 +149,7 @@ func Load() (Config, error) {
 		}
 	}
 
-	for _, envName := range []string{"XPIKI_BASE_URL", "BANSOS_BASE_URL"} {
+	for _, envName := range []string{"XPIKI_BASE_URL"} {
 		if envURL := strings.TrimSpace(os.Getenv(envName)); envURL != "" {
 			cfg.BaseURL = envURL
 			break
@@ -128,17 +157,21 @@ func Load() (Config, error) {
 	}
 	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
 
-	for _, envName := range []string{"BANSOS_API_KEY", "NGDTIN979_API_KEY", "XPIKI_API_KEY"} {
+	for _, envName := range []string{"XPIKI_API_KEY"} {
 		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
 			cfg.APIKey = v
 			break
 		}
 	}
+	if strings.HasPrefix(cfg.APIKey, "${") && strings.HasSuffix(cfg.APIKey, "}") {
+		envName := strings.TrimSuffix(strings.TrimPrefix(cfg.APIKey, "${"), "}")
+		cfg.APIKey = strings.TrimSpace(os.Getenv(envName))
+	}
 
-	if cfg.APIKey == "" || strings.HasPrefix(cfg.APIKey, "sk-YOUR_") {
+	if cfg.APIKey == "" || strings.HasPrefix(cfg.APIKey, "sk-YOUR_") || strings.HasPrefix(cfg.APIKey, "${") {
 		return Config{}, fmt.Errorf(
-			"missing XPiki API key: set XPIKI_API_KEY (or BANSOS_API_KEY for compatibility) or create %s with {\"base_url\": %q, \"api_key\": \"sk-...\"}",
-			CandidatePaths()[0], DefaultBaseURL,
+			"missing XPiki API key: set XPIKI_API_KEY or configure provider.xpiki.options.apiKey in %s",
+			filepath.Join("$HOME", ".config", "opencode", "opencode.json"),
 		)
 	}
 	return cfg, nil

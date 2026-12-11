@@ -15,12 +15,6 @@ import (
 	"github.com/ngdtin979/ngdtin979agent/internal/tools"
 )
 
-const (
-	maxPlannerSteps  = 12
-	maxExecutorSteps = 24
-	maxReplans       = 3
-)
-
 // Session manages conversation history and cumulative token metrics for a workspace.
 type Session struct {
 	Client    *llm.Client
@@ -64,7 +58,7 @@ func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error
 		config.PlannerModel,
 		tools.RolePlanner,
 		plannerMsgs,
-		maxPlannerSteps,
+		0,
 		"exit_plan_mode",
 	)
 	if err != nil {
@@ -80,7 +74,7 @@ func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error
 
 	plan := plannerOut
 	var finalReply string
-	for attempt := 0; attempt <= maxReplans; attempt++ {
+	for {
 		fmt.Fprintf(s.Out, "\n--- Plan (Planner -> Executor) ---\n%s\n----------------------------------\n", plan)
 
 		execMsgs := make([]llm.Message, 0, len(s.History)+2)
@@ -97,7 +91,7 @@ func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error
 			config.ExecutorModel,
 			tools.RoleExecutor,
 			execMsgs,
-			maxExecutorSteps,
+			0,
 			"hand_back_to_planner",
 		)
 		if err != nil {
@@ -108,10 +102,6 @@ func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error
 			if finalReply == "" {
 				finalReply = "(Executor finished.)"
 			}
-			break
-		}
-		if attempt == maxReplans {
-			finalReply = fmt.Sprintf("Stopped after %d replans. Executor handback: %s", maxReplans, exOut)
 			break
 		}
 
@@ -128,7 +118,7 @@ func (s *Session) RunTurn(ctx context.Context, userPrompt string) (string, error
 			config.PlannerModel,
 			tools.RolePlanner,
 			plannerMsgs,
-			maxPlannerSteps,
+			0,
 			"exit_plan_mode",
 		)
 		if err != nil {
@@ -167,9 +157,8 @@ func (s *Session) runLoop(
 	}
 
 	fmt.Fprintf(s.Out, "\n[%s: %s]\n", label, model)
-	lastText := ""
 
-	for step := 0; step < maxSteps; step++ {
+	for step := 0; ; step++ {
 		messages = contextmgr.Compact(messages, contextmgr.DefaultBudgetChars)
 		streamed := false
 		req := llm.ChatRequest{
@@ -177,7 +166,7 @@ func (s *Session) runLoop(
 			Messages:    messages,
 			Tools:       defs,
 			Temperature: 0.2,
-			MaxTokens:   4096,
+			MaxTokens:   0,
 			OnText: func(chunk string) {
 				streamed = true
 				_, _ = fmt.Fprint(s.Out, chunk)
@@ -208,10 +197,6 @@ func (s *Session) runLoop(
 		if len(calls) == 0 && content != "" {
 			content, calls = llm.ParseFallbackToolCalls(content)
 		}
-		if content != "" {
-			lastText = content
-		}
-
 		if len(calls) == 0 {
 			messages = append(messages, llm.Message{Role: "assistant", Content: content})
 			return "answer", content, messages, nil
@@ -254,8 +239,6 @@ func (s *Session) runLoop(
 			})
 		}
 	}
-
-	return "max_steps", lastText, messages, nil
 }
 
 func extractStringField(rawJSON, key string) string {

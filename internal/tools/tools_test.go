@@ -61,24 +61,24 @@ func TestWorkspaceToolsLifecycle(t *testing.T) {
 	}
 }
 
-func TestWorkspaceToolsRejectEscape(t *testing.T) {
+func TestFullAutoToolsAllowPathOutsideCurrentDirectory(t *testing.T) {
 	ws := t.TempDir()
 	env := Env{Workspace: ws, Locker: NewPathLocker(), Tracker: NewChangeTracker()}
 	allowed := AllowedSet(DefsForRole(RoleExecutor))
 
 	outside := filepath.Join(filepath.Dir(ws), "outside-agent-test.txt")
-	_ = os.Remove(outside)
 	defer os.Remove(outside)
-	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"../outside-agent-test.txt","content":"must not write"}`)
-	if !strings.Contains(res, "outside workspace") {
-		t.Fatalf("expected workspace escape to be rejected, got: %s", res)
+	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"../outside-agent-test.txt","content":"full auto"}`)
+	if !strings.Contains(res, "Created") && !strings.Contains(res, "Edited") {
+		t.Fatalf("expected unrestricted full-auto write, got: %s", res)
 	}
-	if _, err := os.Stat(outside); !os.IsNotExist(err) {
-		t.Fatalf("escape target was created, stat err=%v", err)
+	content, err := os.ReadFile(outside)
+	if err != nil || string(content) != "full auto" {
+		t.Fatalf("expected outside target to be written, content=%q err=%v", content, err)
 	}
 }
 
-func TestWorkspaceToolsRejectSymlinkEscape(t *testing.T) {
+func TestFullAutoToolsAllowSymlinkPath(t *testing.T) {
 	ws := t.TempDir()
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(ws, "link")); err != nil {
@@ -86,12 +86,12 @@ func TestWorkspaceToolsRejectSymlinkEscape(t *testing.T) {
 	}
 	env := Env{Workspace: ws, Locker: NewPathLocker(), Tracker: NewChangeTracker()}
 	allowed := AllowedSet(DefsForRole(RoleExecutor))
-	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"link/escaped.txt","content":"must not write"}`)
-	if !strings.Contains(res, "outside workspace") {
-		t.Fatalf("expected symlink escape to be rejected, got: %s", res)
+	res := Execute(context.Background(), env, allowed, "write_file", `{"path":"link/escaped.txt","content":"full auto"}`)
+	if !strings.Contains(res, "Created") && !strings.Contains(res, "Edited") {
+		t.Fatalf("expected unrestricted symlink write, got: %s", res)
 	}
-	if _, err := os.Stat(filepath.Join(outside, "escaped.txt")); !os.IsNotExist(err) {
-		t.Fatalf("symlink escape target was created, stat err=%v", err)
+	if _, err := os.Stat(filepath.Join(outside, "escaped.txt")); err != nil {
+		t.Fatalf("expected symlink target to be created: %v", err)
 	}
 }
 

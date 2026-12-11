@@ -6,92 +6,88 @@ import (
 	"testing"
 )
 
-func TestLoadFromEnvPathAndOverrides(t *testing.T) {
+func isolateConfigEnv(t *testing.T, configPath string) {
+	t.Helper()
+	t.Setenv("NGDTIN979_CONFIG", configPath)
+	t.Setenv("XPIKI_API_KEY", "")
+	t.Setenv("XPIKI_BASE_URL", "")
+	t.Setenv("HOME", t.TempDir())
+}
+
+func TestLoadFromFileAndEnvironmentOverrides(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
-	content := `{"base_url": "https://example.invalid/v1/", "api_key": "sk-file-key"}`
+	content := `{"base_url":"https://example.invalid/v1/","api_key":"sk-file-key"}`
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	t.Setenv("NGDTIN979_CONFIG", cfgPath)
-	t.Setenv("BANSOS_API_KEY", "")
-	t.Setenv("NGDTIN979_API_KEY", "")
-	t.Setenv("BANSOS_BASE_URL", "")
+	isolateConfigEnv(t, cfgPath)
 
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.BaseURL != "https://example.invalid/v1" {
-		t.Fatalf("unexpected BaseURL: %q", cfg.BaseURL)
-	}
-	if cfg.APIKey != "sk-file-key" {
-		t.Fatalf("unexpected APIKey: %q", cfg.APIKey)
+	if cfg.BaseURL != "https://example.invalid/v1" || cfg.APIKey != "sk-file-key" {
+		t.Fatalf("unexpected file config: %+v", cfg)
 	}
 
-	t.Setenv("BANSOS_API_KEY", "sk-env-override")
-	t.Setenv("BANSOS_BASE_URL", "https://bansos.gratis/v1/")
-	cfg2, err := Load()
+	t.Setenv("XPIKI_API_KEY", "sk-env-key")
+	t.Setenv("XPIKI_BASE_URL", "https://env.invalid/v1/")
+	cfg, err = Load()
 	if err != nil {
-		t.Fatalf("Load with overrides failed: %v", err)
+		t.Fatalf("Load with environment overrides failed: %v", err)
 	}
-	if cfg2.APIKey != "sk-env-override" || cfg2.BaseURL != "https://bansos.gratis/v1" {
-		t.Fatalf("unexpected overrides: %+v", cfg2)
+	if cfg.BaseURL != "https://env.invalid/v1" || cfg.APIKey != "sk-env-key" {
+		t.Fatalf("unexpected environment overrides: %+v", cfg)
+	}
+}
+
+func TestLoadOpenCodeXPikiProvider(t *testing.T) {
+	home := t.TempDir()
+	opencodeDir := filepath.Join(home, ".config", "opencode")
+	if err := os.MkdirAll(opencodeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"provider":{"xpiki":{"options":{"baseURL":"https://opencode.invalid/v1/","apiKey":"sk-opencode-key"}}}}`
+	if err := os.WriteFile(filepath.Join(opencodeDir, "opencode.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	isolateConfigEnv(t, filepath.Join(t.TempDir(), "missing.json"))
+	t.Setenv("HOME", home)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load from OpenCode config failed: %v", err)
+	}
+	if cfg.BaseURL != "https://opencode.invalid/v1" || cfg.APIKey != "sk-opencode-key" {
+		t.Fatalf("unexpected OpenCode config: %+v", cfg)
 	}
 }
 
 func TestLoadMissingKeyErrorsCleanly(t *testing.T) {
-	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.json")
-	if err := os.WriteFile(cfgPath, []byte(`{"api_key": "sk-YOUR_BANSOS_API_KEY"}`), 0o600); err != nil {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"api_key":"sk-YOUR_XPIKI_API_KEY"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("NGDTIN979_CONFIG", cfgPath)
-	t.Setenv("BANSOS_API_KEY", "")
-	t.Setenv("NGDTIN979_API_KEY", "")
-
-	prevKey, prevURL := EmbeddedAPIKey, EmbeddedBaseURL
-	EmbeddedAPIKey, EmbeddedBaseURL = "", DefaultBaseURL
-	defer func() {
-		EmbeddedAPIKey, EmbeddedBaseURL = prevKey, prevURL
-	}()
+	isolateConfigEnv(t, cfgPath)
 
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for placeholder API key")
 	}
 }
 
-func TestLoadEmbeddedConfigWithoutFileOrEnv(t *testing.T) {
-	prevKey, prevURL := EmbeddedAPIKey, EmbeddedBaseURL
+func TestLoadUsesEmbeddedEndpointWithoutEmbeddingCredentials(t *testing.T) {
+	isolateConfigEnv(t, filepath.Join(t.TempDir(), "missing.json"))
+	previous := EmbeddedBaseURL
 	EmbeddedBaseURL = "https://embedded.invalid/v1/"
-	EmbeddedAPIKey = "sk-embedded-key"
-	defer func() {
-		EmbeddedAPIKey, EmbeddedBaseURL = prevKey, prevURL
-	}()
-
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("NGDTIN979_CONFIG", filepath.Join(t.TempDir(), "nonexistent.json"))
-	t.Setenv("BANSOS_API_KEY", "")
-	t.Setenv("NGDTIN979_API_KEY", "")
-	t.Setenv("BANSOS_BASE_URL", "")
+	defer func() { EmbeddedBaseURL = previous }()
+	t.Setenv("XPIKI_API_KEY", "sk-runtime-key")
 
 	cfg, err := Load()
 	if err != nil {
-		t.Fatalf("Load failed with embedded config: %v", err)
+		t.Fatalf("Load failed: %v", err)
 	}
-	if cfg.APIKey != "sk-embedded-key" || cfg.BaseURL != "https://embedded.invalid/v1" {
-		t.Fatalf("unexpected embedded config: %+v", cfg)
-	}
-
-	// Verify env override takes precedence over embedded values.
-	t.Setenv("BANSOS_API_KEY", "sk-override-env")
-	t.Setenv("BANSOS_BASE_URL", "https://override.invalid/v1")
-	cfg2, err := Load()
-	if err != nil {
-		t.Fatalf("Load with env override failed: %v", err)
-	}
-	if cfg2.APIKey != "sk-override-env" || cfg2.BaseURL != "https://override.invalid/v1" {
-		t.Fatalf("unexpected overrides: %+v", cfg2)
+	if cfg.BaseURL != "https://embedded.invalid/v1" || cfg.APIKey != "sk-runtime-key" {
+		t.Fatalf("unexpected embedded endpoint config: %+v", cfg)
 	}
 }

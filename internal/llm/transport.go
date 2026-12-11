@@ -34,10 +34,10 @@ func newTransport(dialTimeout time.Duration) *http.Transport {
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           dialer.DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
+		MaxIdleConns:          0,
+		IdleConnTimeout:       0,
+		TLSHandshakeTimeout:   0,
+		ExpectContinueTimeout: 0,
 		TLSClientConfig: &tls.Config{
 			RootCAs:    buildRootCAs(),
 			MinVersion: tls.VersionTLS12,
@@ -58,7 +58,7 @@ func buildResolver() *net.Resolver {
 	return &net.Resolver{
 		PreferGo: true,
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			d := net.Dialer{Timeout: 4 * time.Second}
+			d := net.Dialer{Timeout: 0}
 			var lastErr error
 			for _, srv := range servers {
 				conn, err := d.DialContext(ctx, network, srv)

@@ -14,7 +14,7 @@ import (
 	"github.com/ngdtin979/ngdtin979agent/internal/proc"
 )
 
-const maxCmdBytes = 24 * 1024
+const maxCmdBytes = 0
 
 func findShell(command string) (string, []string) {
 	if runtime.GOOS == "windows" {
@@ -57,13 +57,8 @@ func execRunCommand(ctx context.Context, workspace string, args map[string]any) 
 	if strings.TrimSpace(command) == "" {
 		return "Error: command cannot be empty."
 	}
-	timeoutSec := intArg(args, "timeout", 90)
-	if timeoutSec < 1 {
-		timeoutSec = 90
-	}
-
 	bin, shellArgs := findShell(command)
-	return runProcess(ctx, workspace, bin, shellArgs, time.Duration(timeoutSec)*time.Second)
+	return runProcess(ctx, workspace, bin, shellArgs, 0)
 }
 
 func execGitStatus(ctx context.Context, workspace string, args map[string]any) string {
@@ -71,7 +66,7 @@ func execGitStatus(ctx context.Context, workspace string, args map[string]any) s
 	if p := strings.TrimSpace(strArg(args, "path")); p != "" {
 		cmdArgs = append(cmdArgs, "--", p)
 	}
-	return runProcess(ctx, workspace, "git", cmdArgs, 20*time.Second)
+	return runProcess(ctx, workspace, "git", cmdArgs, 0)
 }
 
 func execGitDiff(ctx context.Context, workspace string, args map[string]any) string {
@@ -82,11 +77,15 @@ func execGitDiff(ctx context.Context, workspace string, args map[string]any) str
 	if p := strings.TrimSpace(strArg(args, "path")); p != "" {
 		cmdArgs = append(cmdArgs, "--", p)
 	}
-	return runProcess(ctx, workspace, "git", cmdArgs, 20*time.Second)
+	return runProcess(ctx, workspace, "git", cmdArgs, 0)
 }
 
 func runProcess(ctx context.Context, workspace, bin string, argv []string, timeout time.Duration) string {
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx := ctx
+	cancel := func() {}
+	if timeout > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
 	defer cancel()
 
 	cmd := exec.Command(bin, argv...)
@@ -155,7 +154,7 @@ func formatCommandOutput(exitCode int, stdout, stderr, note string) string {
 		}
 	}
 	out := b.String()
-	if len(out) > maxCmdBytes {
+	if maxCmdBytes > 0 && len(out) > maxCmdBytes {
 		out = out[:maxCmdBytes] + "\n... (truncated)"
 	}
 	return strings.TrimSpace(out)

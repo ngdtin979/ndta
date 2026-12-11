@@ -114,10 +114,10 @@ func NewClient(baseURL, apiKey string, rpm int) *Client {
 	return &Client{
 		baseURL:          strings.TrimRight(baseURL, "/"),
 		apiKey:           apiKey,
-		httpClient:       NewHTTPClient(20 * time.Second),
+		httpClient:       NewHTTPClient(0),
 		limiter:          NewRateLimiter(rpm),
-		wallTimeout:      150 * time.Second,
-		firstDataTimeout: 35 * time.Second,
+		wallTimeout:      0,
+		firstDataTimeout: 0,
 	}
 }
 
@@ -160,8 +160,7 @@ func (c *Client) ChatWithFallback(
 
 // Chat sends a streaming chat completion request with retry on transient errors.
 func (c *Client) Chat(ctx context.Context, req ChatRequest) (Response, error) {
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for {
 		if err := c.limiter.Wait(ctx); err != nil {
 			return Response{}, err
 		}
@@ -172,8 +171,7 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (Response, error) {
 		if errors.Is(err, ErrAntiBot) || errors.Is(err, context.Canceled) || !retryable {
 			return Response{}, err
 		}
-		lastErr = err
-		backoff := time.Duration(1<<attempt) * time.Second
+		backoff := time.Second
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
@@ -182,7 +180,6 @@ func (c *Client) Chat(ctx context.Context, req ChatRequest) (Response, error) {
 		case <-timer.C:
 		}
 	}
-	return Response{}, lastErr
 }
 
 func (c *Client) doChatOnce(ctx context.Context, req ChatRequest) (Response, bool, error) {
@@ -204,7 +201,11 @@ func (c *Client) sendStreamRequest(
 	req ChatRequest,
 	includeStreamOptions bool,
 ) (respOut Response, retryStreamOpts bool, retryTransient bool, err error) {
-	reqCtx, cancel := context.WithTimeout(ctx, c.wallTimeout)
+	reqCtx := ctx
+	cancel := func() {}
+	if c.wallTimeout > 0 {
+		reqCtx, cancel = context.WithTimeout(ctx, c.wallTimeout)
+	}
 	defer cancel()
 
 	streamCtx, streamCancel := context.WithCancel(reqCtx)
@@ -228,16 +229,14 @@ func (c *Client) sendStreamRequest(
 		})
 	}
 
-	maxTok := req.MaxTokens
-	if maxTok <= 0 {
-		maxTok = 4096
-	}
 	payload := map[string]any{
 		"model":       req.Model,
 		"messages":    req.Messages,
 		"temperature": req.Temperature,
-		"max_tokens":  maxTok,
 		"stream":      true,
+	}
+	if req.MaxTokens > 0 {
+		payload["max_tokens"] = req.MaxTokens
 	}
 	if includeStreamOptions {
 		payload["stream_options"] = map[string]any{"include_usage": true}
@@ -268,14 +267,14 @@ func (c *Client) sendStreamRequest(
 			return Response{}, false, false, ctx.Err()
 		}
 		if timedOut.Load() {
-			return Response{}, false, true, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
+			return Response{}, false, false, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
 		}
 		return Response{}, false, true, fmt.Errorf("request to %s failed: %w", req.Model, err)
 	}
 	defer httpResp.Body.Close()
 
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		errRaw, _ := io.ReadAll(io.LimitReader(httpResp.Body, 8192))
+		errRaw, _ := io.ReadAll(httpResp.Body)
 		errText := string(errRaw)
 		if isAntiBot(httpResp.Header, errText) {
 			return Response{}, false, false, fmt.Errorf("%w (HTTP %d)", ErrAntiBot, httpResp.StatusCode)
@@ -297,7 +296,7 @@ func (c *Client) sendStreamRequest(
 		parsed, err = parseSSE(streamCtx, httpResp.Body, httpResp.Header, markFirstData, req.OnText, req.OnReasoning)
 	} else {
 		markFirstData()
-		raw, readErr := io.ReadAll(io.LimitReader(httpResp.Body, 2*1024*1024))
+		raw, readErr := io.ReadAll(httpResp.Body)
 		if readErr != nil {
 			return Response{}, false, true, readErr
 		}
@@ -305,7 +304,7 @@ func (c *Client) sendStreamRequest(
 	}
 	if err != nil {
 		if timedOut.Load() {
-			return Response{}, false, true, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
+			return Response{}, false, false, fmt.Errorf("timed out after %s waiting for first SSE data chunk from %s (keepalives only)", c.firstDataTimeout, req.Model)
 		}
 		return Response{}, false, !errors.Is(err, ErrAntiBot) && ctx.Err() == nil, err
 	}
