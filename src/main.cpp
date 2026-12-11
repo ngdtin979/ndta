@@ -95,9 +95,14 @@ static std::string readSecret(const std::string& prompt) {
     return value;
 }
 
-static std::string shell(const std::string& command,const fs::path& cwd){std::string cmd="cd -- "+std::string("'")+cwd.string()+"' && "+command+" 2>&1";FILE* p=popen(cmd.c_str(),"r");if(!p)return "không thể khởi chạy tiến trình";std::array<char,8192>b{};std::string o;while(fgets(b.data(),b.size(),p))o+=b.data();int s=pclose(p);if(WIFEXITED(s))o="exit_code="+std::to_string(WEXITSTATUS(s))+"\n"+o;return o;}
+static std::string shellQuote(const std::string& value){
+    std::string out="'";
+    for(char c:value){if(c=='\'')out+="'\\''";else out+=c;}
+    return out+"'";
+}
+static std::string shell(const std::string& command,const fs::path& cwd){std::string cmd="cd -- "+shellQuote(cwd.string())+" && "+command+" 2>&1";FILE* p=popen(cmd.c_str(),"r");if(!p)return "không thể khởi chạy tiến trình";std::array<char,8192>b{};std::string o;while(fgets(b.data(),b.size(),p))o+=b.data();int s=pclose(p);if(WIFEXITED(s))o="exit_code="+std::to_string(WEXITSTATUS(s))+"\n"+o;return o;}
 static std::string rawFile(const fs::path& p){std::ifstream f(p);if(!f)return "";std::stringstream s;s<<f.rdbuf();return s.str();}
-static std::string readFile(const fs::path& p,size_t start=0,size_t end=0){std::ifstream f(p);if(!f)return "lỗi: không thể đọc "+p.string();std::string line,out;size_t n=0;while(std::getline(f,line)){++n;if(n>start&&(end==0||n<=end))out+=std::to_string(n)+": "+line+"\n";}return out;}
+static std::string readFile(const fs::path& p,size_t start=1,size_t end=0){std::ifstream f(p);if(!f)return "lỗi: không thể đọc "+p.string();std::string line,out;size_t n=0;while(std::getline(f,line)){++n;if(n>=start&&(end==0||n<=end))out+=std::to_string(n)+": "+line+"\n";}return out;}
 static std::string listDir(const fs::path& p){std::stringstream s;std::error_code e;for(auto& x:fs::directory_iterator(p,e))s<<x.path().filename().string()<<(x.is_directory()?"/":"")<<'\n';if(e)return "lỗi: "+e.message();return s.str();}
 static std::string findFiles(const fs::path& p,const std::string& pat){std::stringstream s;std::error_code e;for(auto& x:fs::recursive_directory_iterator(p,e)){if(x.path().filename().string().find(pat)!=std::string::npos)s<<x.path().string()<<'\n';}return s.str();}
 static std::string executeTool(const std::string& name,const json& a,const fs::path& cwd){
@@ -105,10 +110,10 @@ static std::string executeTool(const std::string& name,const json& a,const fs::p
     if(name=="list_dir")return listDir(a.value("path",cwd.string()));
     if(name=="find_files")return findFiles(a.value("path",cwd.string()),a.value("pattern",""));
     if(name=="run_command")return shell(a.value("command",""),cwd);
-    if(name=="git_status")return shell("git -C "+std::string("'")+a.value("path",cwd.string())+"' status --short --branch",cwd);
-    if(name=="git_diff")return shell("git -C "+std::string("'")+a.value("path",cwd.string())+"' diff",cwd);
-    if(name=="search_text")return shell("grep -RIn --exclude-dir=.git "+std::string("'")+a.value("pattern","")+"' "+std::string("'")+a.value("path",cwd.string())+"'",cwd);
-    if(name=="write_file"){fs::path p=a.value("path","");fs::create_directories(p.parent_path());std::ofstream f(p);f<<a.value("content","");return f?"đã ghi: "+p.string():"lỗi: ghi tệp thất bại";}
+    if(name=="git_status")return shell("git -C "+shellQuote(a.value("path",cwd.string()))+" status --short --branch",cwd);
+    if(name=="git_diff")return shell("git -C "+shellQuote(a.value("path",cwd.string()))+" diff",cwd);
+    if(name=="search_text")return shell("grep -RIn --exclude-dir=.git "+shellQuote(a.value("pattern",""))+" "+shellQuote(a.value("path",cwd.string())),cwd);
+    if(name=="write_file"){fs::path p=a.value("path","");std::error_code e;if(!p.parent_path().empty())fs::create_directories(p.parent_path(),e);if(e)return "lỗi: "+e.message();std::ofstream f(p);f<<a.value("content","");return f?"đã ghi: "+p.string():"lỗi: ghi tệp thất bại";}
     if(name=="delete_file"){std::error_code e;fs::remove(a.value("path",""),e);return e?"lỗi: "+e.message():"đã xóa";}
     if (name == "post_board") return "bảng: " + a.value("message", "");
     if (name == "read_board") return "bảng trao đổi không khả dụng trong ngữ cảnh worker";
@@ -118,7 +123,7 @@ static std::string executeTool(const std::string& name,const json& a,const fs::p
 }
 
 static json toolDefs(){auto p=[](std::string t){return json{{"type",t}};};return json::array({
- { {"type","function"},{"function",{{"name","read_file"},{"description","Đọc mọi đường dẫn tệp, không sandbox."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")}}},{"required",json::array({"path"})}}}}}},
+ { {"type","function"},{"function",{{"name","read_file"},{"description","Đọc tệp có đánh số dòng, có thể giới hạn phạm vi."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")},{"start_line",p("integer")},{"end_line",p("integer")}}},{"required",json::array({"path"})}}}}}},
  { {"type","function"},{"function",{{"name","list_dir"},{"description","Liệt kê mọi thư mục."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")}}}}}}}},
  { {"type","function"},{"function",{{"name","find_files"},{"description","Tìm tệp đệ quy."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")},{"pattern",p("string")}}},{"required",json::array({"pattern"})}}}}}},
  { {"type","function"},{"function",{{"name","search_text"},{"description","Tìm văn bản đệ quy."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")},{"pattern",p("string")}}},{"required",json::array({"pattern"})}}}}}},
