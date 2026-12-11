@@ -13,7 +13,7 @@ if [[ "${EUID}" -ne 0 && "${INSTALL_DIR}" == "/usr/local/bin" ]]; then
   exit 1
 fi
 
-ASSET="ngdtin979agent-linux-amd64"
+ASSET="ndta-linux-amd64"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
@@ -26,6 +26,6 @@ curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/SHA256SUMS.t
 )
 
 mkdir -p "${INSTALL_DIR}"
-install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/ngdtin979agent"
-echo "Installed native C++ agent to ${INSTALL_DIR}/ngdtin979agent"
-"${INSTALL_DIR}/ngdtin979agent" --version
+install -m 0755 "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/ndta"
+echo "Installed native C++ agent to ${INSTALL_DIR}/ndta"
+"${INSTALL_DIR}/ndta" --version

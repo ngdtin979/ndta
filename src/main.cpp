@@ -132,7 +132,7 @@ static void drawEditor(const std::string& line, size_t cursor){
     winsize ws{}; ioctl(STDOUT_FILENO,TIOCGWINSZ,&ws);
     size_t width=ws.ws_col?ws.ws_col:80, height=ws.ws_row?ws.ws_row:24;
     std::cout<<"\033[2J\033[H";
-    std::cout<<ansi::cyan<<ansi::bold<<" ngdtin979agent NATIVE C++20  |  CLOUD FULL-AUTO  |  Ctrl+D exit "<<ansi::reset<<"\n";
+    std::cout<<ansi::cyan<<ansi::bold<<" ndta NATIVE C++20  |  CLOUD FULL-AUTO  |  Ctrl+D exit "<<ansi::reset<<"\n";
     std::cout<<ansi::gray<<" planner: claude-opus-5-5  executor: claude-sonnet-5-5"<<ansi::reset<<"\n";
     std::cout<<ansi::gray<<" /swarm  /swarm-dashboard  /diagnostics  /resume  /exit"<<ansi::reset<<"\n";
     size_t used=4;
@@ -168,14 +168,13 @@ static std::optional<std::string> editLine(){
     }
 }
 
-static void banner(){std::cout<<ansi::cyan<<ansi::bold<<"╭────────────────────────────────────────────────────────────╮\n│ ngdtin979agent-cpp       PRIVILEGED CLOUD FULL-AUTO       │\n├────────────────────────────────────────────────────────────┤\n"<<ansi::reset<<"│ planner  claude-opus-5-5                                  │\n│ executor claude-sonnet-5-5                                │\n│ /swarm /swarm-dashboard /diagnostics /resume /exit Ctrl+D  │\n"<<ansi::cyan<<"╰────────────────────────────────────────────────────────────╯"<<ansi::reset<<"\n";}
+static void banner(){std::cout<<ansi::cyan<<ansi::bold<<"╭────────────────────────────────────────────────────────────╮\n│ ndta                    PRIVILEGED CLOUD FULL-AUTO       │\n├────────────────────────────────────────────────────────────┤\n"<<ansi::reset<<"│ planner  claude-opus-5-5                                  │\n│ executor claude-sonnet-5-5                                │\n│ /swarm /swarm-dashboard /diagnostics /resume /exit Ctrl+D  │\n"<<ansi::cyan<<"╰────────────────────────────────────────────────────────────╯"<<ansi::reset<<"\n";}
 
 int main(int argc,char**argv){
-    if(argc>1&&std::string_view(argv[1])=="--version"){std::cout<<"ngdtin979agent "<<NGDTIN979_VERSION<<" (native C++20)\n";return 0;}
-    if(argc>1&&(std::string_view(argv[1])=="--help"||std::string_view(argv[1])=="-h")){std::cout<<"Usage: sudo ngdtin979agent --dangerously-skip-permissions [-p prompt] [--resume thread]\nCommands: /swarm /swarm-dashboard /diagnostics /resume /exit; Ctrl+D exits.\n";return 0;}
+    if(argc>1&&std::string_view(argv[1])=="--version"){std::cout<<"ndta "<<NGDTIN979_VERSION<<" (native C++20)\n";return 0;}
+    if(argc>1&&(std::string_view(argv[1])=="--help"||std::string_view(argv[1])=="-h")){std::cout<<"Usage: sudo ndta [-p prompt] [--resume thread]\nFull-auto unrestricted mode is built in; --dangerously-skip-permissions is no longer required.\nCommands: /swarm /swarm-dashboard /diagnostics /resume /exit; Ctrl+D exits.\n";return 0;}
     if(geteuid()!=0){std::cerr<<"root/sudo required (euid="<<geteuid()<<")\n";return 1;}
-    bool autoMode=false;std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions")autoMode=true;else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
-    if(!autoMode){std::cerr<<"--dangerously-skip-permissions is required\n";return 2;}
+    std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("XPiki API key (input is not saved): ");if(key.empty()){std::cerr<<"empty API key\n";return 1;}
     Client client(key);fs::path cwd=fs::current_path(), threadDir=cwd/".ngdtin979agent"/"threads";std::string threadId=resume.empty()?"thread-native":resume;fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):fs::path(resume);std::vector<Message> history;loadThread(threadPath,history);banner();
     auto turn=[&](const std::string& user){

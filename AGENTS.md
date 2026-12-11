@@ -8,4 +8,4 @@ cmake --build build -j$(nproc)
 ./build/ngdtin979agent-cpp --version
 ```
 
-Do not reintroduce Go source, Go modules, or a Go workflow. Keep API keys ephemeral and never commit secrets. The agent is cloud-only, requires root on Unix, and full-auto mode requires `--dangerously-skip-permissions`.
+Do not reintroduce Go source, Go modules, or a Go workflow. Keep API keys ephemeral and never commit secrets. The agent is cloud-only, requires root on Unix, and unrestricted full-auto mode is built into the runtime; `--dangerously-skip-permissions` is accepted only for backward compatibility.

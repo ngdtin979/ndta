@@ -4,24 +4,16 @@ Native C++20 cloud coding agent for XPiki Anthropic. The repository is public-so
 
 ## Install on a VPS
 
-The VPS install path is the raw GitHub script:
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ngdtin979/ngdtin979agent/main/install.sh | sudo bash
 ```
 
-It downloads only:
-
-```text
-https://github.com/ngdtin979/ngdtin979agent/releases/download/latest/ngdtin979agent-linux-amd64
-```
-
-No local build is performed. Build and release are handled by GitHub Actions.
+The installer downloads only the published `ndta-linux-amd64` release binary and verifies its SHA256 checksum. It does not build locally.
 
 ## Run
 
 ```bash
-sudo ngdtin979agent --dangerously-skip-permissions
+sudo ndta
 ```
 
 The XPiki key is entered at runtime and kept only in memory.
