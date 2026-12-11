@@ -13,13 +13,14 @@ if [[ "${EUID}" -ne 0 && "${INSTALL_DIR}" == "/usr/local/bin" ]]; then
   exit 1
 fi
 
+CACHE_BUST="?v=$(date +%s)"
 ASSET="ndta-linux-amd64"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 echo "Đang tải bản phát hành native C++ từ ${BASE_URL}..."
-curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
-curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/${ASSET}${CACHE_BUST}" -o "${TMP_DIR}/${ASSET}"
+curl --fail --location --silent --show-error --retry 3 "${BASE_URL}/SHA256SUMS.txt${CACHE_BUST}" -o "${TMP_DIR}/SHA256SUMS.txt"
 (
   cd "${TMP_DIR}"
   sha256sum -c SHA256SUMS.txt
