@@ -1,22 +1,27 @@
 # ngdtin979agent
 
-Native C++20 cloud coding agent for XPiki Anthropic. The repository is intentionally C++-only; no Go source or Go toolchain is required.
+Native C++20 cloud coding agent for XPiki Anthropic. The repository is public-source and releases are built only by GitHub Actions. VPS machines do not need a compiler or source checkout: `install.sh` downloads the published release binary and verifies its SHA256 checksum.
 
-## Build
+## Install on a VPS
 
-Ubuntu 22.04:
+The VPS install path is the raw GitHub script:
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y cmake ninja-build g++ libcurl4-openssl-dev nlohmann-json3-dev
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j$(nproc)
+curl -fsSL https://raw.githubusercontent.com/ngdtin979/ngdtin979agent/main/install.sh | sudo bash
 ```
+
+It downloads only:
+
+```text
+https://github.com/ngdtin979/ngdtin979agent/releases/download/latest/ngdtin979agent-linux-amd64
+```
+
+No local build is performed. Build and release are handled by GitHub Actions.
 
 ## Run
 
 ```bash
-sudo ./build/ngdtin979agent-cpp --dangerously-skip-permissions
+sudo ngdtin979agent --dangerously-skip-permissions
 ```
 
 The XPiki key is entered at runtime and kept only in memory.
@@ -31,12 +36,10 @@ Commands:
 /exit or Ctrl+D     Exit
 ```
 
-The native runtime supports Planner `claude-opus-5-5`, Executor `claude-sonnet-5-5`, unrestricted full-auto tools, persistent threads, ANSI colors, slash suggestions, and parallel swarm workers.
-
 ## Release
 
-```bash
-bash install.sh
-```
+Latest release:
 
-The current release target is Linux x86_64 and is built on Ubuntu 22.04.
+https://github.com/ngdtin979/ngdtin979agent/releases/tag/latest
+
+The current release target is Linux x86_64. GitHub Actions builds, checksums, and publishes the release. The VPS only downloads and executes the verified artifact.
