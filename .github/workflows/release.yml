@@ -37,6 +37,16 @@ jobs:
           go-version: "1.24"
           cache: false
 
+      - name: Cross-compile native C++ Linux binary
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libcurl4-openssl-dev nlohmann-json3-dev
+          cmake -S . -B build-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cpp -j"$(nproc)"
+          install -m 0755 build-cpp/ngdtin979agent-cpp dist/ngdtin979agent-native-linux-amd64
+
       - name: Cross-compile static binaries
         env:
           XPIKI_BASE_URL: https://api.xpiki.com/v1
@@ -64,7 +74,8 @@ jobs:
           build_target darwin arm64 ngdtin979agent-darwin-arm64
           build_target windows amd64 ngdtin979agent-windows-amd64.exe
 
-          (cd dist && sha256sum ngdtin979agent-* > SHA256SUMS.txt)
+           sha256sum dist/ngdtin979agent-native-linux-amd64 >> /tmp/native.sha256
+           (cd dist && sha256sum ngdtin979agent-* > SHA256SUMS.txt)
           ls -lh dist
 
       - name: Publish GitHub Release
