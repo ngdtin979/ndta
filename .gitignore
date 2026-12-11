@@ -1,10 +1,10 @@
 config.json
 .env
 .env.*
-.ngdtin979agent/
+.ndta/
 build-cpp/
-/ngdtin979agent
-/ngdtin979agent-*
+/ndta
+/ndta-*
 *.exe
 *.out
 *.test

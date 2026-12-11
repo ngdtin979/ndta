@@ -1,11 +1,11 @@
-# ngdtin979agent
+# ndta
 
 Native C++20 cloud coding agent for XPiki Anthropic. The repository is public-source and releases are built only by GitHub Actions. VPS machines do not need a compiler or source checkout: `install.sh` downloads the published release binary and verifies its SHA256 checksum.
 
 ## Install on a VPS
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ngdtin979/ngdtin979agent/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/ngdtin979/ndta/main/install.sh | sudo bash
 ```
 
 The installer downloads only the published `ndta-linux-amd64` release binary and verifies its SHA256 checksum. It does not build locally.
@@ -32,6 +32,6 @@ Commands:
 
 Latest release:
 
-https://github.com/ngdtin979/ngdtin979agent/releases/tag/latest
+https://github.com/ngdtin979/ndta/releases/tag/latest
 
 The current release target is Linux x86_64. GitHub Actions builds, checksums, and publishes the release. The VPS only downloads and executes the verified artifact.

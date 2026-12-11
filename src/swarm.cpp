@@ -15,13 +15,13 @@ static void to_json(json&j,const Worker&w){j={{"id",w.id},{"task_id",w.task_id},
 static Status parseStatus(const std::string&s){for(auto x:{Status::Pending,Status::Ready,Status::Running,Status::Done,Status::Failed,Status::Blocked,Status::Cancelled})if(statusName(x)==s)return x;return Status::Pending;}
 static void from_json(const json&j,Task&t){t.id=j.value("id","");t.title=j.value("title","");t.prompt=j.value("prompt",t.title);t.depends_on=j.value("depends_on",std::vector<std::string>{});t.status=parseStatus(j.value("status","pending"));t.worker=j.value("worker","");t.summary=j.value("summary","");t.files_changed=j.value("files_changed",std::vector<std::string>{});t.attempts=j.value("attempts",0);}
 static void from_json(const json&j,Worker&w){w.id=j.value("id","");w.task_id=j.value("task_id","");w.status=parseStatus(j.value("status","pending"));w.current_tool=j.value("current_tool","");w.requests=j.value("requests",0);w.tokens=j.value("tokens",0);}
-Engine::Engine(std::filesystem::path root):root_(std::move(root)),state_path_(root_/".ngdtin979agent"/"swarm"/"latest"/"state.json"){std::filesystem::create_directories(state_path_.parent_path());}
+Engine::Engine(std::filesystem::path root):root_(std::move(root)),state_path_(root_/".ndta"/"swarm"/"latest"/"state.json"){std::filesystem::create_directories(state_path_.parent_path());}
 void Engine::setWorker(WorkerFn w){worker_=std::move(w);}
 bool Engine::create(std::string goal,std::vector<Task> tasks){
     {
         std::lock_guard l(mu_); state_={}; state_.run_id=id(); state_.goal=std::move(goal); state_.status=Status::Pending;
         for(auto&t:tasks){if(t.id.empty())return false;if(t.prompt.empty())t.prompt=t.title;state_.tasks[t.id]=std::move(t);}
-        state_path_=root_/".ngdtin979agent"/"swarm"/state_.run_id/"state.json"; std::filesystem::create_directories(state_path_.parent_path());
+        state_path_=root_/".ndta"/"swarm"/state_.run_id/"state.json"; std::filesystem::create_directories(state_path_.parent_path());
         if(!validDAG()) return false;
     }
     return save();

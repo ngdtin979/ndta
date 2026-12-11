@@ -1,4 +1,4 @@
-# ngdtin979agent Roadmap
+# ndta Roadmap
 
 ## v1.0 — Core Orchestrator, Parallel Swarm & Terminal HUD (Current)
 - Zero-dependency static Go binary cross-compiled in the cloud (`linux-arm64`, `linux-amd64`, `darwin-arm64`, `windows-amd64`).
@@ -11,8 +11,8 @@
 ## v1.5 — Worktree Isolation, Semantic Index & Repo Intelligence
 - Optional per-worker `git worktree` sandboxing with automatic 3-way merge and conflict escalation to Coordinator.
 - Fast AST/symbol indexer for Go, Python, JS/TS, Rust, and C/C++ to minimize prompt token overhead on large codebases.
-- Diff-first checkpointing & instant rollback snapshots under `.ngdtin979agent/checkpoints/`.
-- Persistent cross-session project memory (`.ngdtin979agent/memory.md`) distilled from verified fixes.
+- Diff-first checkpointing & instant rollback snapshots under `.ndta/checkpoints/`.
+- Persistent cross-session project memory (`.ndta/memory.md`) distilled from verified fixes.
 
 ## v2.0 — MCP Ecosystem, Distributed Runners & Autonomous PR Loops
 - Native Model Context Protocol (MCP) stdio + Streamable HTTP client so Swarm workers can drive databases, browsers, ADB devices, and CI APIs directly.
