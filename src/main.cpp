@@ -11,7 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <ctime>
+#include <chrono>
 #include <cctype>
 #include <iomanip>
 #include <regex>
@@ -74,7 +74,7 @@ public:
     }
 };
 
-static bool streamActive=false;
+static std::string uiInput;
 static void streamUiText(const std::string& text);
 static std::string streamPending;
 static size_t writeBody(char* p,size_t s,size_t n,void* u){static_cast<std::string*>(u)->append(p,s*n);return s*n;}
@@ -169,6 +169,7 @@ static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choi
 static void saveThread(const fs::path& p,const std::vector<Message>& h){fs::create_directories(p.parent_path());json j=h;std::ofstream f(p);f<<j.dump(2);}
 static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p);if(!f)return;try{json j;f>>j;h=j.get<std::vector<Message>>();}catch(...){h.clear();} }
 
+static std::string newSessionId(){return "session-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());}
 static fs::path sessionRoot(){const char* home=std::getenv("HOME");return home?fs::path(home)/".ndta"/"sessions":fs::path(".ndta")/"sessions";}
 static std::string safeSessionId(std::string id){for(char& c:id)if(!(std::isalnum(static_cast<unsigned char>(c))||c=='-'||c=='_'))c='_';return id.empty()?"default":id;}
 static std::string projectInstructions(const fs::path& cwd){
@@ -198,6 +199,11 @@ static std::string fitLine(const std::string& value,size_t width){
 
 static std::vector<std::string> uiLog;
 static bool interactiveUI=false;
+static std::string activeSessionId="thread-native";
+static std::string uiPhase;
+static std::string uiStream;
+static void uiAdd(std::string text);
+static void uiSection(const std::string& title){uiAdd("──────────────── "+title+" ────────────────");}
 static void uiAdd(std::string text){
     text=validUtf8(text);std::stringstream lines(text);std::string line;
     while(std::getline(lines,line))uiLog.push_back(std::move(line));
@@ -234,25 +240,15 @@ static void drawEditor(const std::string& line,size_t cursor,size_t selected){
     winsize ws{};ioctl(STDOUT_FILENO,TIOCGWINSZ,&ws);
     size_t width=ws.ws_col?ws.ws_col:80,height=ws.ws_row?ws.ws_row:24;
     std::cout<<"\033[2J\033[H";
-    std::cout<<ansi::cyan<<ansi::bold<<" ndta · TRỢ LÝ LẬP TRÌNH TOÀN QUYỀN · Ctrl+D thoát "<<ansi::reset<<"\n";
-    std::cout<<ansi::gray<<" kế hoạch: claude-opus-5-5  ·  thực thi: claude-sonnet-5-5  ·  trực tuyến"<<ansi::reset<<"\n";
-    size_t footer=line.starts_with("/")?3:2;
-    size_t logRows=height>footer+3?height-footer-3:1;
-    size_t first=uiLog.size()>logRows?uiLog.size()-logRows:0;
-    size_t used=2;
+    std::cout<<ansi::cyan<<ansi::bold<<" ndta · PHIÊN "<<activeSessionId<<ansi::reset<<"\n";
+    std::cout<<ansi::gray<<" kế hoạch: claude-opus-5-5  ·  thực thi: claude-sonnet-5-5  ·  UTF-8 · trực tuyến"<<ansi::reset<<"\n";
+    size_t footer=line.starts_with("/")?3:2;size_t logRows=height>footer+3?height-footer-3:1;size_t first=uiLog.size()>logRows?uiLog.size()-logRows:0;size_t used=2;
     for(size_t i=first;i<uiLog.size()&&used<2+logRows;++i,++used)std::cout<<ansi::gray<<" "<<fitLine(uiLog[i],width>2?width-2:width)<<ansi::reset<<"\n";
     while(used<2+logRows){std::cout<<"\n";++used;}
-    auto values=suggestions(line);
-    if(line.starts_with("/")){
-        std::cout<<ansi::gray<<" gợi ý: ";
-        if(values.empty())std::cout<<"(không có lệnh phù hợp)";
-        for(size_t i=0;i<values.size();++i){if(i)std::cout<<"  ";if(i==selected)std::cout<<ansi::cyan<<ansi::bold<<"["<<values[i]<<"]"<<ansi::reset<<ansi::gray;else std::cout<<ansi::yellow<<values[i]<<ansi::gray;}
-        std::cout<<ansi::reset<<"\n";
-    }
-    std::cout<<ansi::gray<<" ↑↓ lịch sử/gợi ý  ·  Tab hoàn thành  ·  Ctrl+A/E đầu/cuối  ·  Enter gửi"<<ansi::reset<<"\n";
-    std::cout<<"> "<<ansi::green<<fitLine(line,width>3?width-2:width)<<ansi::reset;
-    size_t visible=std::min(cursor,width>3?width-2:width);if(visible<line.size())std::cout<<"\033["<<(line.size()-visible)<<"D";
-    std::cout<<"\033[?25h"<<std::flush;
+    auto values=suggestions(line);if(line.starts_with("/")){std::cout<<ansi::gray<<" gợi ý: ";if(values.empty())std::cout<<"(không có lệnh phù hợp)";for(size_t i=0;i<values.size();++i){if(i)std::cout<<"  ";if(i==selected)std::cout<<ansi::cyan<<ansi::bold<<"["<<values[i]<<"]"<<ansi::reset<<ansi::gray;else std::cout<<ansi::yellow<<values[i]<<ansi::gray;}std::cout<<ansi::reset<<"\n";}
+    std::cout<<ansi::blue<<"────────────────────────────────────────────────────────────"<<ansi::reset<<"\n";
+    std::cout<<ansi::gray<<" ↑↓ lịch sử/gợi ý · Tab hoàn thành · Ctrl+A/E đầu/cuối · Enter gửi"<<ansi::reset<<"\n";
+    std::cout<<"> "<<ansi::green<<fitLine(line,width>3?width-2:width)<<ansi::reset;size_t visible=std::min(cursor,width>3?width-2:width);if(visible<line.size())std::cout<<"\033["<<(line.size()-visible)<<"D";std::cout<<"\033[?25h"<<std::flush;
 }
 
 static std::string uiInput;
@@ -286,11 +282,11 @@ uiInput=x;drawEditor(x,cur,selected);
     }
 }
 
+static void uiBeginStream(const std::string& title){uiSection(title);uiStream.clear();uiLog.emplace_back();}
 static void streamUiText(const std::string& text){
-    if(!interactiveUI){std::cout<<validUtf8(text)<<std::flush;return;}
-    if(uiLog.empty())uiLog.emplace_back();
-    uiLog.back()+=validUtf8(text);
-    drawEditor(uiInput,uiInput.size(),0);
+    auto safe=validUtf8(text);if(!interactiveUI){std::cout<<safe<<std::flush;return;}
+    uiStream+=safe;size_t pos=0;while((pos=uiStream.find('\n'))!=std::string::npos){uiLog.back()=uiStream.substr(0,pos);uiStream.erase(0,pos+1);uiLog.emplace_back();}
+    uiLog.back()=uiStream; if(uiLog.size()>200)uiLog.erase(uiLog.begin(),uiLog.end()-200);drawEditor(uiInput,uiInput.size(),0);
 }
 
 static const char* statusVietnamese(native_swarm::Status s){switch(s){case native_swarm::Status::Pending:return "chờ";case native_swarm::Status::Ready:return "sẵn sàng";case native_swarm::Status::Running:return "đang chạy";case native_swarm::Status::Done:return "hoàn tất";case native_swarm::Status::Failed:return "thất bại";case native_swarm::Status::Blocked:return "bị chặn";case native_swarm::Status::Cancelled:return "đã hủy";}return "không rõ";}
@@ -313,14 +309,14 @@ int main(int argc,char**argv){
     if(geteuid()!=0){std::cerr<<"cần quyền root/sudo (euid="<<geteuid()<<")\n";return 1;}
     std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}
-    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?"thread-native":safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);AlternateScreen screen;if(prompt.empty()&&isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){interactiveUI=true;screen.enable();restoreConversationView(history);}
+    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?newSessionId():safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);activeSessionId=threadId;AlternateScreen screen;if(prompt.empty()&&isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){interactiveUI=true;screen.enable();restoreConversationView(history);}
     auto turn=[&](const std::string& user){
-        history.push_back({"user",user,"",json{}});saveThread(threadPath,history);compactHistory(history);std::string instructions=projectInstructions(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}}};planner.insert(planner.end(),history.begin(),history.end());auto planR=client.chat("claude-opus-5-5",planner,{},true);std::string plan=responseText(planR);uiOutput("\n[KẾ HOẠCH]\n"+plan+"\n");
+        history.push_back({"user",user,"",json{}});saveThread(threadPath,history);compactHistory(history);std::string instructions=projectInstructions(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}}};planner.insert(planner.end(),history.begin(),history.end());uiBeginStream("KẾ HOẠCH");auto planR=client.chat("claude-opus-5-5",planner,{},true);if(interactiveUI&&!uiStream.empty()){uiLog.back()=uiStream;uiStream.clear();}std::string plan=responseText(planR);if(!interactiveUI)uiOutput(plan+"\n");
         std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn."+instructions,"",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
         for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",exec,toolDefs(),true);if(r.contains("error")){uiOutput(r.dump()+"\n");break;}appendResponse(exec,r);auto m=r["choices"][0]["message"];auto calls=m.value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){auto out=responseText(r);uiOutput("\n[KẾT QUẢ THỰC THI]\n"+out+"\n");history.push_back({"assistant",out,"",json{}});saveThread(threadPath,history);break;}for(auto& call:calls){auto fn=call["function"];auto name=fn.value("name","");json args;try{args=json::parse(fn.value("arguments","{}"));}catch(...){args=json::object();}uiOutput("  → [Công cụ: "+name+"]\n");auto result=executeTool(name,args,cwd);uiOutput(result.substr(0,1200)+"\n");exec.push_back({"tool",result,call.value("id",""),json{}});}}
         saveThread(threadPath,history);uiOutput("[phiên="+threadId+" tin nhắn="+std::to_string(history.size())+" ngữ cảnh="+contextPercent(history)+"]\n");
     };
-    if(!prompt.empty())turn(prompt);else for(;;){auto line=editLine();if(!line){uiOutput("Tạm biệt.\n");break;}if(line->empty())continue;auto command=commandText(*line);if(command=="/exit"||command=="/quit")break;if(command=="/help"){uiOutput("/resume <id> · /compact · /diagnostics · /swarm <mục tiêu> · /exit\n");continue;}if(command=="/compact"){compactHistory(history);saveThread(threadPath,history);uiOutput("Đã nén lịch sử phiên.\n");continue;}if(command=="/diagnostics"){uiOutput("uid="+std::to_string(getuid())+" euid="+std::to_string(geteuid())+" thư mục="+cwd.string()+" git="+shell("git status --short --branch",cwd)+"\n");continue;}if(command=="/resume"||command.starts_with("/resume ")){auto requested=trim(command.size()>7?command.substr(7):"");if(requested.empty()){auto chosen=chooseSession();if(!chosen){uiAdd("Đã hủy chọn phiên.");continue;}requested=*chosen;}threadId=safeSessionId(requested);threadPath=threadDir/(threadId+".json");if(!fs::exists(threadPath)){uiAdd("Không tìm thấy phiên "+threadId+".");continue;}loadThread(threadPath,history);uiLog.clear();restoreConversationView(history);uiAdd("Đã mở lại phiên "+threadId+" ("+std::to_string(history.size())+" tin nhắn).");continue;}if(command.starts_with("/swarm ")){
+    if(!prompt.empty())turn(prompt);else for(;;){auto line=editLine();if(!line){uiOutput("Tạm biệt.\n");break;}if(line->empty())continue;auto command=commandText(*line);if(command=="/exit"||command=="/quit")break;if(command=="/help"){uiOutput("/resume <id> · /compact · /diagnostics · /swarm <mục tiêu> · /exit\n");continue;}if(command=="/compact"){compactHistory(history);saveThread(threadPath,history);uiOutput("Đã nén lịch sử phiên.\n");continue;}if(command=="/diagnostics"){uiOutput("uid="+std::to_string(getuid())+" euid="+std::to_string(geteuid())+" thư mục="+cwd.string()+" git="+shell("git status --short --branch",cwd)+"\n");continue;}if(command=="/resume"||command.starts_with("/resume ")){auto requested=trim(command.size()>7?command.substr(7):"");if(requested.empty()){auto chosen=chooseSession();if(!chosen){uiAdd("Đã hủy chọn phiên.");continue;}requested=*chosen;}threadId=safeSessionId(requested);threadPath=threadDir/(threadId+".json");activeSessionId=threadId;if(!fs::exists(threadPath)){uiAdd("Không tìm thấy phiên "+threadId+".");continue;}loadThread(threadPath,history);uiLog.clear();restoreConversationView(history);uiAdd("Đã mở lại phiên "+threadId+" ("+std::to_string(history.size())+" tin nhắn).");continue;}if(command.starts_with("/swarm ")){
         std::string goal=line->substr(7); std::vector<Message> coordinator={{"system","Chỉ trả về JSON: {tasks:[{id,title,prompt,depends_on:[]}]}. Chia thành các tác vụ độc lập để chạy song song và thêm tác vụ tích hợp cuối nếu cần.","",json{}},{"user",goal,"",json{}}}; auto plan=client.chat("claude-opus-5-5",coordinator,{},false); std::string raw=responseText(plan); std::vector<native_swarm::Task> tasks; try{auto a=raw.find('{'),b=raw.rfind('}');auto j=json::parse(raw.substr(a,b-a+1));for(auto&i:j.at("tasks")){native_swarm::Task t;t.id=i.value("id","task-"+std::to_string(tasks.size()+1));t.title=i.value("title",t.id);t.prompt=i.value("prompt",t.title);t.depends_on=i.value("depends_on",std::vector<std::string>{});tasks.push_back(std::move(t));}}catch(const std::exception&e){uiOutput("lỗi JSON của bộ điều phối: "+std::string(e.what())+"\n");continue;} native_swarm::Engine swarm(cwd);if(!swarm.create(goal,std::move(tasks))){uiOutput("đồ thị tác vụ không hợp lệ\n");continue;}swarm.setWorker([&](native_swarm::Task&t,native_swarm::Worker&w,native_swarm::RunState&){w.current_tool="executor";std::vector<Message> m={{"system","Thực hiện tác vụ được giao với toàn quyền và chế độ tự động hoàn toàn. Kiểm tra kết quả và tóm tắt.","",json{}},{"user",t.prompt,"",json{}}};for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",m,toolDefs(),true);if(r.contains("error"))throw std::runtime_error(r.dump());appendResponse(m,r);auto calls=r["choices"][0]["message"].value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){t.summary=responseText(r);break;}for(auto&c:calls){auto f=c["function"];auto n=f.value("name","");json a;try{a=json::parse(f.value("arguments","{}"));}catch(...){a=json::object();}uiOutput("  ["+w.id+"] "+n+"\n");auto out=executeTool(n,a,cwd);uiOutput(out.substr(0,900)+"\n");m.push_back({"tool",out,c.value("id",""),json{}});}}});uiOutput("[ĐIỀU PHỐI BẦY] "+std::to_string(swarm.state().tasks.size())+" tác vụ\n");swarm.run();for(auto&[id,t]:swarm.state().tasks)uiOutput(id+" "+statusVietnamese(t.status)+" "+t.summary+"\n");uiOutput("trạng thái="+swarm.statePath().string()+"\n");continue;}turn(*line);}
     curl_global_cleanup();return 0;
 }
