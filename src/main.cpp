@@ -50,8 +50,9 @@ static json cleanJson(const json& value){
     if(value.is_object()){json out=json::object();for(const auto&[key,item]:value.items())out[validUtf8(key)]=cleanJson(item);return out;}
     return value;
 }
+static json parseJsonSafe(std::string_view input){try{return json::parse(validUtf8(input),nullptr,false);}catch(...){return json{};}}
 static void to_json(json& j, const Message& m) { j={{"role",validUtf8(m.role)},{"content",cleanJson(m.content)}}; if(!m.tool_call_id.empty()) j["tool_call_id"]=validUtf8(m.tool_call_id); if(!m.tool_calls.is_null()) j["tool_calls"]=cleanJson(m.tool_calls); }
-static std::string safeJsonDump(const json& value){try{return cleanJson(value).dump();}catch(...){return "{\"error\":\"dữ liệu JSON không hợp lệ\"}";}}
+static std::string safeJsonDump(const json& value){try{return cleanJson(value).dump(-1,' ',false,json::error_handler_t::replace);}catch(...){return "{\"error\":\"dữ liệu JSON không hợp lệ\"}";}}
 static void from_json(const json& j, Message& m) { m.role=validUtf8(j.value("role","")); m.content=cleanJson(j.value("content",json{})); m.tool_call_id=validUtf8(j.value("tool_call_id","")); m.tool_calls=cleanJson(j.value("tool_calls",json{})); }
 
 class RawTerminal {
@@ -81,7 +82,7 @@ static std::string streamPending;
 static size_t writeBody(char* p,size_t s,size_t n,void* u){static_cast<std::string*>(u)->append(p,s*n);return s*n;}
 static size_t writeStream(char* p,size_t s,size_t n,void* u){
     auto* out=static_cast<std::string*>(u);std::string chunk(p,s*n);*out+=chunk;streamPending+=chunk;
-    size_t end=0;while((end=streamPending.find('\n'))!=std::string::npos){std::string line=std::move(streamPending).substr(0,end);streamPending.erase(0,end+1);if(!line.starts_with("data: ")||line=="data: [DONE]\r")continue;try{auto event=json::parse(line.substr(6));if(event.contains("choices")&&!event["choices"].empty()){auto delta=event["choices"][0].value("delta",json{});if(delta.contains("content")&&delta["content"].is_string())streamUiText(delta["content"].get<std::string>());}}catch(...){} }
+    size_t end=0;while((end=streamPending.find('\n'))!=std::string::npos){std::string line=std::move(streamPending).substr(0,end);streamPending.erase(0,end+1);if(!line.starts_with("data: ")||line=="data: [DONE]\r")continue;try{json event=parseJsonSafe(line.substr(6));if(event.is_null()||event.is_discarded())continue;{auto delta=event["choices"][0].value("delta",json{});if(delta.contains("content")&&delta["content"].is_string())streamUiText(delta["content"].get<std::string>());}}catch(...){} }
     return s*n;
 }
 
@@ -89,7 +90,7 @@ static json parseStreamResponse(const std::string& body){
     std::string content;json toolCalls=json::array();std::stringstream input(body);std::string line;
     while(std::getline(input,line)){
         if(line.rfind("data: ",0)!=0||line=="data: [DONE]")continue;
-        try{auto event=json::parse(line.substr(6));if(!event.contains("choices")||event["choices"].empty())continue;auto delta=event["choices"][0].value("delta",json{});if(delta.contains("content")&&delta["content"].is_string())content+=delta["content"].get<std::string>();if(delta.contains("tool_calls"))for(const auto& call:delta["tool_calls"]){size_t index=call.value("index",0);while(toolCalls.size()<=index)toolCalls.push_back({{"id",""},{"type","function"},{"function",{{"name",""},{"arguments",""}}}});if(call.contains("id"))toolCalls[index]["id"]=call["id"];auto fn=call.value("function",json{});if(fn.contains("name"))toolCalls[index]["function"]["name"]+=fn["name"].get<std::string>();if(fn.contains("arguments"))toolCalls[index]["function"]["arguments"]+=fn["arguments"].get<std::string>();}}catch(...){}}
+        try{json event=parseJsonSafe(line.substr(6));if(event.is_null()||event.is_discarded()||!event.contains("choices")||event["choices"].empty())continue;auto delta=event["choices"][0].value("delta",json{});if(delta.contains("content")&&delta["content"].is_string())content+=delta["content"].get<std::string>();if(delta.contains("tool_calls"))for(const auto& call:delta["tool_calls"]){size_t index=call.value("index",0);while(toolCalls.size()<=index)toolCalls.push_back({{"id",""},{"type","function"},{"function",{{"name",""},{"arguments",""}}}});if(call.contains("id"))toolCalls[index]["id"]=call["id"];auto fn=call.value("function",json{});if(fn.contains("name"))toolCalls[index]["function"]["name"]+=fn["name"].get<std::string>();if(fn.contains("arguments"))toolCalls[index]["function"]["arguments"]+=fn["arguments"].get<std::string>();}}catch(...){}}
     json message={{"role","assistant"},{"content",content}};if(!toolCalls.empty())message["tool_calls"]=toolCalls;return json{{"choices",json::array({{{"message",message}}})}};
 }
 
@@ -167,8 +168,8 @@ static json toolDefs(){auto p=[](std::string t){return json{{"type",t}};};return
 
 static std::string responseText(const json& r){try{return validUtf8(r["choices"][0]["message"].value("content",""));}catch(...){try{return validUtf8(r.dump());}catch(...){return "lỗi phản hồi API";}}}
 static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choices"][0]["message"];Message x; x.role="assistant";x.content=cleanJson(m.value("content",json{}));x.tool_calls=cleanJson(m.value("tool_calls",json{}));h.push_back(x);}
-static void saveThread(const fs::path& p,const std::vector<Message>& h){try{fs::create_directories(p.parent_path());json j=cleanJson(json(h));std::ofstream f(p);f<<j.dump(2);}catch(const std::exception& e){std::cerr<<"lỗi lưu phiên: "<<validUtf8(e.what())<<"\n";}}
-static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p,std::ios::binary);if(!f)return;try{std::ostringstream raw;raw<<f.rdbuf();auto source=validUtf8(raw.str());json j=json::parse(source);h=j.get<std::vector<Message>>();}catch(const std::exception& e){std::cerr<<"lỗi đọc phiên "+p.string()+": "+validUtf8(e.what())+"\n";h.clear();}}
+static void saveThread(const fs::path& p,const std::vector<Message>& h){try{fs::create_directories(p.parent_path());json j=cleanJson(json(h));std::ofstream f(p);f<<j.dump(-1,' ',false,json::error_handler_t::replace);}catch(const std::exception& e){std::cerr<<"lỗi lưu phiên: "<<validUtf8(e.what())<<"\n";}}
+static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p,std::ios::binary);if(!f)return;try{std::ostringstream raw;raw<<f.rdbuf();auto source=validUtf8(raw.str());json j=parseJsonSafe(raw.str());if(j.is_discarded()||j.is_null())return;h=j.get<std::vector<Message>>();}catch(const std::exception& e){std::cerr<<"lỗi đọc phiên "+p.string()+": "+validUtf8(e.what())+"\n";h.clear();}}
 
 static std::string newSessionId(){return "session-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());}
 static fs::path sessionRoot(){const char* home=std::getenv("HOME");return home?fs::path(home)/".ndta"/"sessions":fs::path(".ndta")/"sessions";}
