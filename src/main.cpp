@@ -51,7 +51,7 @@ static json cleanJson(const json& value){
     return value;
 }
 static void to_json(json& j, const Message& m) { j={{"role",validUtf8(m.role)},{"content",cleanJson(m.content)}}; if(!m.tool_call_id.empty()) j["tool_call_id"]=validUtf8(m.tool_call_id); if(!m.tool_calls.is_null()) j["tool_calls"]=cleanJson(m.tool_calls); }
-static void from_json(const json& j, Message& m) { m.role=j.value("role",""); m.content=j.value("content",json{}); m.tool_call_id=j.value("tool_call_id",""); m.tool_calls=j.value("tool_calls",json{}); }
+static void from_json(const json& j, Message& m) { m.role=validUtf8(j.value("role","")); m.content=cleanJson(j.value("content",json{})); m.tool_call_id=validUtf8(j.value("tool_call_id","")); m.tool_calls=cleanJson(j.value("tool_calls",json{})); }
 
 class RawTerminal {
     termios old_{}; bool active_=false;
@@ -164,14 +164,22 @@ static json toolDefs(){auto p=[](std::string t){return json{{"type",t}};};return
  { {"type","function"},{"function",{{"name","delete_file"},{"description","Xóa mọi tệp."},{"parameters",{{"type","object"},{"properties",{{"path",p("string")}}},{"required",json::array({"path"})}}}}}}
  });}
 
-static std::string responseText(const json& r){try{return r["choices"][0]["message"].value("content","");}catch(...){return r.dump();}}
-static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choices"][0]["message"];Message x; x.role="assistant";x.content=m.value("content",json{});x.tool_calls=m.value("tool_calls",json{});h.push_back(x);}
-static void saveThread(const fs::path& p,const std::vector<Message>& h){fs::create_directories(p.parent_path());json j=h;std::ofstream f(p);f<<j.dump(2);}
-static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p);if(!f)return;try{json j;f>>j;h=j.get<std::vector<Message>>();}catch(...){h.clear();} }
+static std::string responseText(const json& r){try{return validUtf8(r["choices"][0]["message"].value("content",""));}catch(...){try{return validUtf8(r.dump());}catch(...){return "lỗi phản hồi API";}}}
+static void appendResponse(std::vector<Message>& h,const json& r){auto m=r["choices"][0]["message"];Message x; x.role="assistant";x.content=cleanJson(m.value("content",json{}));x.tool_calls=cleanJson(m.value("tool_calls",json{}));h.push_back(x);}
+static void saveThread(const fs::path& p,const std::vector<Message>& h){try{fs::create_directories(p.parent_path());json j=cleanJson(json(h));std::ofstream f(p);f<<j.dump(2);}catch(const std::exception& e){std::cerr<<"lỗi lưu phiên: "<<validUtf8(e.what())<<"\n";}}
+static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p);if(!f)return;try{json j;f>>j;h=j.get<std::vector<Message>>();}catch(const std::exception& e){std::cerr<<"lỗi đọc phiên "+p.string()+": "+validUtf8(e.what())+"\n";h.clear();}}
 
 static std::string newSessionId(){return "session-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());}
 static fs::path sessionRoot(){const char* home=std::getenv("HOME");return home?fs::path(home)/".ndta"/"sessions":fs::path(".ndta")/"sessions";}
 static std::string safeSessionId(std::string id){for(char& c:id)if(!(std::isalnum(static_cast<unsigned char>(c))||c=='-'||c=='_'))c='_';return id.empty()?"default":id;}
+static std::string environmentSnapshot(const fs::path& cwd){
+    std::string out="\n\n## Môi trường hiện tại\n";
+    out+="thư mục làm việc: "+cwd.string()+"\n";
+    out+="cây tệp cấp một:\n"+listDir(cwd);
+    out+="trạng thái Git:\n"+shell("git status --short --branch",cwd);
+    out+="tệp hướng dẫn đã nạp: NDTA.md, AGENTS.md nếu tồn tại\n";
+    return out;
+}
 static std::string projectInstructions(const fs::path& cwd){
     std::string result;
     for(const auto& name:{"NDTA.md","AGENTS.md"}){auto p=cwd/name;auto text=readFile(p);if(!text.starts_with("lỗi:")){result+="\n\n## "+std::string(name)+"\n"+text;}}
@@ -191,11 +199,8 @@ static std::vector<std::string> suggestions(std::string_view x){
     return result;
 }
 
-static std::string fitLine(const std::string& value,size_t width){
-    if(value.size()<=width)return value;
-    if(width<4)return value.substr(0,width);
-    return value.substr(0,width-3)+"...";
-}
+static std::string utf8Prefix(std::string_view value,size_t maxBytes){if(value.size()<=maxBytes)return std::string(value);size_t n=0;while(n<value.size()&&n<maxBytes){unsigned char c=value[n];size_t width=c<0x80?1:(c<0xE0?2:(c<0xF0?3:4));if(n+width>maxBytes)break;n+=width;}return std::string(value.substr(0,n));}
+static std::string fitLine(const std::string& value,size_t width){if(value.size()<=width)return value;if(width<4)return utf8Prefix(value,width);return utf8Prefix(value,width-3)+"...";}
 
 static std::vector<std::string> uiLog;
 static bool interactiveUI=false;
@@ -310,7 +315,7 @@ int main(int argc,char**argv){
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}
     Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?newSessionId():safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);activeSessionId=threadId;AlternateScreen screen;if(prompt.empty()&&isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){interactiveUI=true;screen.enable();restoreConversationView(history);}
     auto turn=[&](const std::string& user){
-        history.push_back({"user",user,"",json{}});saveThread(threadPath,history);compactHistory(history);std::string instructions=projectInstructions(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}}};planner.insert(planner.end(),history.begin(),history.end());uiBeginStream("KẾ HOẠCH");auto planR=client.chat("claude-opus-5-5",planner,{},true);if(interactiveUI&&!uiStream.empty()){uiLog.back()=uiStream;uiStream.clear();}std::string plan=responseText(planR);if(!interactiveUI)uiOutput(plan+"\n");
+        history.push_back({"user",user,"",json{}});saveThread(threadPath,history);compactHistory(history);std::string instructions=projectInstructions(cwd)+environmentSnapshot(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}}};planner.insert(planner.end(),history.begin(),history.end());uiBeginStream("KẾ HOẠCH");auto planR=client.chat("claude-opus-5-5",planner,{},true);if(interactiveUI&&!uiStream.empty()){uiLog.back()=uiStream;uiStream.clear();}std::string plan=responseText(planR);if(!interactiveUI)uiOutput(plan+"\n");
         std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn."+instructions,"",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
         for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",exec,toolDefs(),true);if(r.contains("error")){uiOutput(r.dump()+"\n");break;}appendResponse(exec,r);auto m=r["choices"][0]["message"];auto calls=m.value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){auto out=responseText(r);uiOutput("\n[KẾT QUẢ THỰC THI]\n"+out+"\n");history.push_back({"assistant",out,"",json{}});saveThread(threadPath,history);break;}for(auto& call:calls){auto fn=call["function"];auto name=fn.value("name","");json args;try{args=json::parse(fn.value("arguments","{}"));}catch(...){args=json::object();}uiOutput("  → [Công cụ: "+name+"]\n");auto result=executeTool(name,args,cwd);uiOutput(result.substr(0,1200)+"\n");exec.push_back({"tool",result,call.value("id",""),json{}});}}
         saveThread(threadPath,history);uiOutput("[phiên="+threadId+" tin nhắn="+std::to_string(history.size())+" ngữ cảnh="+contextPercent(history)+"]\n");
