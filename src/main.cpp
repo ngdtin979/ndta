@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cctype>
 #include <iomanip>
+#include <initializer_list>
 #include <regex>
 #include <unistd.h>
 #include <signal.h>
@@ -194,7 +195,18 @@ static void appendResponse(std::vector<Message>& h,const json& r){try{if(!r.cont
 static void saveThread(const fs::path& p,const std::vector<Message>& h){try{fs::create_directories(p.parent_path());json j=cleanJson(json(h));std::ofstream f(p);f<<j.dump(-1,' ',false,json::error_handler_t::replace);}catch(const std::exception& e){std::cerr<<"lỗi lưu phiên: "<<validUtf8(e.what())<<"\n";}}
 static void loadThread(const fs::path& p,std::vector<Message>& h){h.clear();std::ifstream f(p,std::ios::binary);if(!f)return;try{std::ostringstream raw;raw<<f.rdbuf();auto source=validUtf8(raw.str());json j=parseJsonSafe(raw.str());if(j.is_discarded()||j.is_null())return;h=j.get<std::vector<Message>>();}catch(const std::exception& e){std::cerr<<"lỗi đọc phiên "+p.string()+": "+validUtf8(e.what())+"\n";h.clear();}}
 
+static std::string utf8Prefix(std::string_view value,size_t maxBytes);
+static std::string slugAscii(std::string_view input){
+    std::string out;for(size_t i=0;i<input.size();){unsigned char c=static_cast<unsigned char>(input[i]);if(c<0x80){out.push_back(static_cast<char>(c));++i;continue;}size_t n=(c>=0xC2&&c<=0xDF)?2:(c>=0xE0&&c<=0xEF?3:(c>=0xF0&&c<=0xF4?4:1));std::string ch(input.substr(i,std::min(n,input.size()-i)));char base=0;
+        for(const auto& group:std::initializer_list<std::pair<std::string_view,char>>{{"áàảãạăắằẳẵặâấầẩẫậ",'a'},{"ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬ",'A'},{"éèẻẽẹêếềểễệ",'e'},{"ÉÈẺẼẸÊẾỀỂỄỆ",'E'},{"íìỉĩị",'i'},{"ÍÌỈĨỊ",'I'},{"óòỏõọôốồổỗộơớờởỡợ",'o'},{"ÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢ",'O'},{"úùủũụưứừửữự",'u'},{"ÚÙỦŨỤƯỨỪỬỮỰ",'U'},{"ýỳỷỹỵ",'y'},{"ÝỲỶỸỴ",'Y'},{"đ",'d'},{"Đ",'D'}}){std::string_view chars=group.first;for(size_t p=0;p<chars.size();){unsigned char z=static_cast<unsigned char>(chars[p]);size_t w=(z<0x80)?1:(z<0xE0?2:(z<0xF0?3:4));if(chars.substr(p,w)==ch){base=group.second;break;}p+=w;}if(base)break;}if(base)out.push_back(base);else out.push_back('-');i+=ch.size();}return out;
+}
+static std::string sessionSlug(std::string_view prompt){
+    std::string source=slugAscii(prompt),slug;bool separator=false;
+    for(unsigned char c:source){if(std::isalnum(c)){if(separator&&!slug.empty())slug.push_back('-');slug.push_back(static_cast<char>(std::tolower(c)));separator=false;}else if(!slug.empty())separator=true;}
+    if(slug.empty())slug="phien-moi";return utf8Prefix(slug,48);
+}
 static std::string newSessionId(){return "session-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());}
+static std::string namedSessionId(const std::string& firstPrompt){return "session-"+sessionSlug(firstPrompt)+"-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());}
 static fs::path sessionRoot(){const char* home=std::getenv("HOME");return home?fs::path(home)/".ndta"/"sessions":fs::path(".ndta")/"sessions";}
 static std::string safeSessionId(std::string id){for(char& c:id)if(!(std::isalnum(static_cast<unsigned char>(c))||c=='-'||c=='_'))c='_';return id.empty()?"default":id;}
 static std::string environmentSnapshot(const fs::path& cwd){
@@ -340,8 +352,9 @@ static int runMain(int argc,char**argv){
     if(geteuid()!=0){std::cerr<<"cần quyền root/sudo (euid="<<geteuid()<<")\n";return 1;}
     std::string prompt,resume;for(int i=1;i<argc;i++){std::string a=argv[i];if(a=="--dangerously-skip-permissions"){}else if(a=="-p"&&i+1<argc)prompt=argv[++i];else if(a=="--resume"&&i+1<argc)resume=argv[++i];}
     curl_global_init(CURL_GLOBAL_DEFAULT);std::string key=readSecret("Khóa API XPiki (không lưu lại): ");if(key.empty()){std::cerr<<"khóa API trống\n";return 1;}
-    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?newSessionId():safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);activeSessionId=threadId;AlternateScreen screen;if(prompt.empty()&&isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){interactiveUI=true;screen.enable();restoreConversationView(history);}
+    Client client(key);fs::path cwd=fs::current_path(), threadDir=sessionRoot();std::string threadId=resume.empty()?newSessionId():safeSessionId(resume);fs::path threadPath=resume.empty()?threadDir/(threadId+".json"):threadDir/(threadId+".json");std::vector<Message> history;loadThread(threadPath,history);bool provisionalSession=resume.empty()&&history.empty();activeSessionId=threadId;AlternateScreen screen;if(prompt.empty()&&isatty(STDIN_FILENO)&&isatty(STDOUT_FILENO)){interactiveUI=true;screen.enable();restoreConversationView(history);}
     auto turn=[&](const std::string& user){
+        if(provisionalSession){auto named=namedSessionId(user);std::error_code renameError;if(fs::exists(threadPath))fs::rename(threadPath,threadDir/(named+".json"),renameError);if(!renameError){threadId=named;threadPath=threadDir/(threadId+".json");activeSessionId=threadId;}provisionalSession=false;}
         history.push_back({"user",user,"",json{}});saveThread(threadPath,history);compactHistory(history);std::string instructions=projectInstructions(cwd)+environmentSnapshot(cwd);std::vector<Message> planner={{"system","Bạn là Người lập kế hoạch. Hãy lập kế hoạch triển khai ngắn gọn, cụ thể cho yêu cầu của người dùng. Không khẳng định việc chưa thực hiện."+instructions,"",json{}}};planner.insert(planner.end(),history.begin(),history.end());uiBeginStream("KẾ HOẠCH");auto planR=client.chat("claude-opus-5-5",planner,{},true);if(planR.contains("error")){auto error=safeJsonDump(planR);uiOutput(error+"\n");history.push_back({"assistant",error,"",json{}});saveThread(threadPath,history);return;}if(interactiveUI&&!uiStream.empty()){uiLog.back()=uiStream;uiStream.clear();}std::string plan=responseText(planR);if(!interactiveUI)uiOutput(plan+"\n");
         std::vector<Message> exec={{"system","Bạn là Người thực thi với toàn quyền và chế độ tự động hoàn toàn. Hãy thực hiện kế hoạch đã duyệt bằng các công cụ. Sửa trực tiếp đúng tệp người dùng yêu cầu, kiểm tra kết quả và trả về bản tóm tắt ngắn gọn."+instructions,"",json{}},{"user","Yêu cầu người dùng:\n"+user+"\n\nKế hoạch đã duyệt:\n"+plan,"",json{}}};
         for(int step=0;step<64;step++){auto r=client.chat("claude-sonnet-5-5",exec,toolDefs(),false,step==0);if(r.contains("error")){auto error=safeJsonDump(r);uiOutput(error+"\n");history.push_back({"assistant",error,"",json{}});saveThread(threadPath,history);break;}appendResponse(exec,r);auto m=r.value("choices",json::array()).empty()?json::object():r["choices"][0].value("message",json::object());auto calls=m.value("tool_calls",json::array());if(!calls.is_array()||calls.empty()){auto out=responseText(r);if(out.empty())out="API trả phản hồi không có nội dung hoặc tool_calls: "+safeJsonDump(r);uiOutput("\n[KẾT QUẢ THỰC THI]\n"+out+"\n");history.push_back({"assistant",out,"",json{}});saveThread(threadPath,history);break;}for(auto& call:calls){auto fn=call.value("function",json::object());auto name=fn.value("name","");json args=parseJsonSafe(jsonString(fn,"arguments","{}"));if(!args.is_object())args=json::object();uiOutput("  → [Công cụ: "+name+"]\n");auto result=executeTool(name,args,cwd);uiOutput(result.substr(0,1200)+"\n");exec.push_back({"tool",result,call.value("id",""),json{}});}}
