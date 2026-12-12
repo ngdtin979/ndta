@@ -251,7 +251,6 @@ static void drawEditor(const std::string& line,size_t cursor,size_t selected){
     std::cout<<"> "<<ansi::green<<fitLine(line,width>3?width-2:width)<<ansi::reset;size_t visible=std::min(cursor,width>3?width-2:width);if(visible<line.size())std::cout<<"\033["<<(line.size()-visible)<<"D";std::cout<<"\033[?25h"<<std::flush;
 }
 
-static std::string uiInput;
 static std::optional<std::string> editLine(){
     static std::vector<std::string> history;
     if(!isatty(STDIN_FILENO)){std::string x;if(!std::getline(std::cin,x))return{};return x;}
