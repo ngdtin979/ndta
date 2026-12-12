@@ -32,7 +32,25 @@ constexpr std::string_view reset="\033[0m", bold="\033[1m", cyan="\033[38;5;81m"
 }
 
 struct Message { std::string role; json content; std::string tool_call_id; json tool_calls; };
-static void to_json(json& j, const Message& m) { j={{"role",m.role},{"content",m.content}}; if(!m.tool_call_id.empty()) j["tool_call_id"]=m.tool_call_id; if(!m.tool_calls.is_null()) j["tool_calls"]=m.tool_calls; }
+static std::string validUtf8(std::string_view input){
+    std::string out;out.reserve(input.size());
+    for(size_t i=0;i<input.size();){unsigned char c=static_cast<unsigned char>(input[i]);size_t n=0;
+        if(c<0x80)n=1;else if(c>=0xC2&&c<=0xDF)n=2;else if(c>=0xE0&&c<=0xEF)n=3;else if(c>=0xF0&&c<=0xF4)n=4;
+        bool valid=n>0&&i+n<=input.size();
+        if(valid&&n>1){for(size_t j=1;j<n;++j)if((static_cast<unsigned char>(input[i+j])&0xC0)!=0x80)valid=false;
+            if(valid&&n==3){unsigned char c1=static_cast<unsigned char>(input[i+1]);if((c==0xE0&&c1<0xA0)||(c==0xED&&c1>=0xA0))valid=false;}
+            if(valid&&n==4){unsigned char c1=static_cast<unsigned char>(input[i+1]);if((c==0xF0&&c1<0x90)||(c==0xF4&&c1>=0x90))valid=false;}
+        }
+        if(valid){out.append(input.substr(i,n));i+=n;}else{out+="\xEF\xBF\xBD";++i;}
+    }return out;
+}
+static json cleanJson(const json& value){
+    if(value.is_string())return validUtf8(value.get_ref<const std::string&>());
+    if(value.is_array()){json out=json::array();for(const auto& item:value)out.push_back(cleanJson(item));return out;}
+    if(value.is_object()){json out=json::object();for(const auto&[key,item]:value.items())out[validUtf8(key)]=cleanJson(item);return out;}
+    return value;
+}
+static void to_json(json& j, const Message& m) { j={{"role",validUtf8(m.role)},{"content",cleanJson(m.content)}}; if(!m.tool_call_id.empty()) j["tool_call_id"]=validUtf8(m.tool_call_id); if(!m.tool_calls.is_null()) j["tool_calls"]=cleanJson(m.tool_calls); }
 static void from_json(const json& j, Message& m) { m.role=j.value("role",""); m.content=j.value("content",json{}); m.tool_call_id=j.value("tool_call_id",""); m.tool_calls=j.value("tool_calls",json{}); }
 
 class RawTerminal {
@@ -78,10 +96,10 @@ public:
     json chat(const std::string& model,const std::vector<Message>& messages,const json& tools,bool stream=false){
         CURL* c=curl_easy_init(); if(!c)return json{{"error","curl init failed"}};
         json ms=json::array(); for(const auto& m:messages){json x;to_json(x,m);ms.push_back(x);}
-        json payload={{"model",model},{"messages",ms},{"stream",stream}}; if(!tools.empty())payload["tools"]=tools;
-        std::string body, auth="Authorization: Bearer "+key_; struct curl_slist* h=nullptr; h=curl_slist_append(h,"Content-Type: application/json"); h=curl_slist_append(h,auth.c_str());
-        curl_easy_setopt(c,CURLOPT_URL,"https://api.xpiki.com/v1/chat/completions"); curl_easy_setopt(c,CURLOPT_HTTPHEADER,h); auto encoded=payload.dump(); curl_easy_setopt(c,CURLOPT_POSTFIELDS,encoded.c_str()); curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,30L); curl_easy_setopt(c,CURLOPT_TIMEOUT,0L);
-        if(stream)curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,writeStream);else curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,writeBody); curl_easy_setopt(c,CURLOPT_WRITEDATA,&body); auto code=curl_easy_perform(c); long status=0;curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);curl_slist_free_all(h);curl_easy_cleanup(c); if(code!=CURLE_OK)return json{{"error",curl_easy_strerror(code)}};if(stream)return parseStreamResponse(body);try{auto r=json::parse(body); if(status>=400)return json{{"error",r.dump()}}; return r;}catch(...){return json{{"error",body}};}
+        json payload={{"model",validUtf8(model)},{"messages",ms},{"stream",stream}}; if(!tools.empty())payload["tools"]=cleanJson(tools);
+        std::string body, auth="Authorization: Bearer "+validUtf8(key_); struct curl_slist* h=nullptr; h=curl_slist_append(h,"Content-Type: application/json"); h=curl_slist_append(h,auth.c_str());
+        curl_easy_setopt(c,CURLOPT_URL,"https://api.xpiki.com/v1/chat/completions"); curl_easy_setopt(c,CURLOPT_HTTPHEADER,h); std::string encoded;try{encoded=payload.dump();}catch(const std::exception& e){curl_slist_free_all(h);curl_easy_cleanup(c);return json{{"error",std::string("lỗi mã hóa JSON: ")+e.what()}};} curl_easy_setopt(c,CURLOPT_POSTFIELDS,encoded.c_str()); curl_easy_setopt(c,CURLOPT_CONNECTTIMEOUT,30L); curl_easy_setopt(c,CURLOPT_TIMEOUT,0L);
+        if(stream)curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,writeStream);else curl_easy_setopt(c,CURLOPT_WRITEFUNCTION,writeBody); curl_easy_setopt(c,CURLOPT_WRITEDATA,&body); auto code=curl_easy_perform(c); long status=0;curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);curl_slist_free_all(h);curl_easy_cleanup(c); if(code!=CURLE_OK)return json{{"error",curl_easy_strerror(code)}};if(stream)return parseStreamResponse(body);try{auto r=json::parse(body); if(status>=400)return json{{"error",r.dump()}}; return r;}catch(...){return json{{"error",validUtf8(body)}};}
     }
 };
 
@@ -178,7 +196,7 @@ static std::string fitLine(const std::string& value,size_t width){
 static std::vector<std::string> uiLog;
 static bool interactiveUI=false;
 static void uiAdd(std::string text){
-    std::stringstream lines(text);std::string line;
+    text=validUtf8(text);std::stringstream lines(text);std::string line;
     while(std::getline(lines,line))uiLog.push_back(std::move(line));
     if(uiLog.size()>200)uiLog.erase(uiLog.begin(),uiLog.end()-200);
 }
